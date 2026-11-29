@@ -1,7 +1,7 @@
 //@name jevarchive
-//@display-name 🏛️JevArchive 2.2.0
+//@display-name 🏛️JevArchive 2.2.1
 //@api 3.0
-//@version 2.2.0
+//@version 2.2.1
 //@update-url https://raw.githubusercontent.com/happydesk213124/JevArchive2/main/jevarchive.js
 //@arg jev_api_key string (선택) Jev API 키. JevArchive 화면의 설정에서 넣어도 됩니다.
 
@@ -4172,6 +4172,22 @@ details.more.danger summary{color:var(--tx2)}
   const TAB_OF = { news: 'settings', qcards: 'cards' };
   // 업데이트 내역 (새 버전이 위)
   const CHANGELOG = [
+    ['2.2.1', '2026-11-29', [
+      'Lua 버튼 · 설정 창이 있는 봇에서 버튼을 누르면 화면이 깜박이던 것 고침. 플러그인이 메시지를 그릴 때마다 끼어들던 처리를 뺐어요.',
+      '그래서 "인물 로어북 켜기"가 내 메시지 끝에 붙이는 이름 줄이 이제 화면에 그대로 보여요 (메인 모델과 기억에서는 지금처럼 빼요). 이름 키 로어북이 없는 봇에서는 아무것도 안 붙어요. 보기 싫으면 설정에서 "인물 로어북 켜기"를 끄면 돼요.',
+    ]],
+    ['2.2.0', '2026-11-24', [
+      '이어 찾기 (기본 켬): 찾은 기억에서 뜻이 가깝거나 같은 인물 · 이유로 이어진 기억 20개를 모아 Jev가 한 번 더 심사해요. 기억 여러 개가 같이 필요한 장면에서 빠지는 걸 줄여요. 한국어 LoCoMo에서 필요한 근거를 다 넣은 문제가 178 → 186개. 보낼 때 Jev 요청이 한 번 늘어요.',
+      '넓게 찾기 (기본 끔): Jev에게 보여 주는 후보를 60 → 100개로. 근거를 다 넣은 문제 186 → 194개, 보낼 때 Jev 요청이 2번쯤 늘어요.',
+      '"이번 달 · 올해 · 이번 주"도 실제 날짜로 풀어 넣어요.',
+      '요청 한 번의 보기 수에 한도가 있는 결정 모델에서는 질문을 알아서 나눠 보내요.',
+      '꼭 지킬 것 올리기 (실험, 기본 끔): 기억 글 맨 끝에 "이번 답장에서 어기면 안 되는 것"을 2~3줄. 효과는 아직 못 쟀어요.',
+    ]],
+    ['2.1.0', '2026-11-24', [
+      '인물 위키: 인물을 누르면 지금 · 전에는 · 들은 것 · 모르는 것 · 겪은 장면이 한 장으로 보여요. 줄을 누르면 원문으로 가요.',
+      '꼬리표에 중요도(0~3)와 동사를 같이 붙여요. 동사는 사람이 써 둔 36개 중 Jev가 골라요. 날짜 · 장소가 바뀌는 곳에서 장면으로 묶어요. 예전 기억은 보낼 때마다 조금씩 채워요.',
+      '위키를 기억에 넣기 (실험, 기본 끔).',
+    ]],
     ['2.0.3', '2026-11-04', ['질문 카드를 메뉴의 연출 카드 바로 밑 따로 칸으로 옮겼어요. 폰은 아래 탭을 6칸 그대로 두고(두 줄이 안 되게), 연출 카드 화면 맨 위 [연출 카드 | 질문 카드] 버튼으로 오가요.']],
     ['2.0.2', '2026-11-04', [
       '질문 카드 (기본 켬): 평소 롤플 턴엔 무엇을 기억해 와야 할지 흐려요. 이번 턴 인물을 고르는 같은 Jev 요청에서, 사람이 써 둔 질문 60장(기본 20 · 로맨스 · 일상 · 미스터리 · 판타지 · 공포 8장씩) 중 지금 장면에 맞는 걸 골라 그 질문으로 기억을 찾고 "이 질문의 답이면 3점"으로 심사해요. 메인 모델에는 안 보내요. 연출 카드 화면 아래에서 켜기 · 세기(가끔 2 · 보통 4 · 자주 6개) · 묶음 · 카드 켜기 · 내 카드를 정해요.',
@@ -5102,7 +5118,7 @@ details.more.danger summary{color:var(--tx2)}
       </section>
       <section class="card"><div class="ch"><h2>앱</h2></div>
         <div class="field inline"><div><label>채팅 화면 바로가기</label><div class="help">채팅 화면에 버튼을 띄워요.</div></div>${sw('showButton', d.showButton)}</div>
-        <div class="field inline"><div><label>인물 로어북 켜기</label><div class="help">리스 로어북은 채팅 메시지에서만 트리거를 찾아요. 이걸 켜면 보낼 때 이번 턴에 나올 인물(바로 전 답장 때 Jev가 고른 인물 + 내 말 · 바로 전 메시지에 나온 이름)의 이름 · 별명이 키인 로어북을 켜요. 인물이 잘 안 바뀌어서 켜지는 로어북도 잘 안 바뀌어요 (캐시에 좋아요). 표시는 화면과 메인 모델에서 빼요.</div></div>${sw('loreTrig', d.loreTrig !== false)}</div>
+        <div class="field inline"><div><label>인물 로어북 켜기</label><div class="help">리스 로어북은 채팅 메시지에서만 트리거를 찾아요. 이걸 켜면 보낼 때 이번 턴에 나올 인물(바로 전 답장 때 Jev가 고른 인물 + 내 말 · 바로 전 메시지에 나온 이름)의 이름 · 별명이 키인 로어북을 켜요. 인물이 잘 안 바뀌어서 켜지는 로어북도 잘 안 바뀌어요 (캐시에 좋아요). 붙인 이름은 내 메시지 끝에 한 줄로 보여요 (메인 모델과 기억에서는 빼요). 이름 키 로어북이 없는 봇에서는 아무것도 안 붙어요.</div></div>${sw('loreTrig', d.loreTrig !== false)}</div>
         <div class="field inline"><div><label>바뀐 정보 표시</label><div class="help">새 기억이 생기면 뜻이 비슷한 옛 기억을 찾아 Jev가 "새 것이 옛 것을 바꿨나"를 봐요 (장소 · 비밀번호 · 계획 · 코인 …). 바뀐 옛 기억을 넣을 땐 새 기억도 같이 넣고 "old→#번호"로 표시해요.</div></div>${sw('latest', d.latest !== false)}</div>
         <div class="field inline"><div><label>인물 위키 · 장면 묶기</label><div class="help">기억 조각마다 중요도와 동사를 같이 골라 둬요 (꼬리표를 붙이는 Jev 호출에 질문 두 개가 더 붙어요). 인물 화면의 위키와 장면이 여기서 만들어져요. 예전 기억은 보낼 때마다 조금씩 채워요.</div></div>${sw('wiki', d.wiki !== false)}</div>
         <div class="field inline"><div><label>꼭 지킬 것 올리기 <span class="tag">실험</span></label><div class="help">기억 글 맨 끝에 "이번 답장에서 어기면 안 되는 것"을 2~3줄 따로 올려요. Jev가 후보 중에서 고르고, 문장은 원문 그대로예요. 심사하는 Jev 호출에 질문 하나가 더 붙어요.</div></div>${sw('keep', d.keep === true)}</div>
@@ -5980,9 +5996,11 @@ details.more.danger summary{color:var(--tx2)}
   }
   await R.addRisuReplacer('beforeRequest', beforeRequestHandler);
   await R.addRisuReplacer('afterRequest', afterRequestHandler);
-  // 기억으로 로어북 켜기: 보낼 때 트리거 글자 붙이기 + 화면에서 가리기 (옛 Risu면 건너뜀)
+  // 기억으로 로어북 켜기: 보낼 때 트리거 글자 붙이기 (옛 Risu면 건너뜀)
+  //  화면에서 가리는 처리(display)는 2.2.1에서 뺐다: 등록해 두면 Risu가 메시지를 그릴 때마다 플러그인 답을 기다려서,
+  //  Lua 버튼처럼 화면을 통째로 다시 그리는 봇에서 화면이 깜박였다. 붙인 이름 줄은 이제 내 메시지 끝에 그대로 보인다
   if (R.addRisuScriptHandler) {
-    try { await R.addRisuScriptHandler('input', loreInputHandler); await R.addRisuScriptHandler('display', loreDisplayHandler); }
+    try { await R.addRisuScriptHandler('input', loreInputHandler); }
     catch (error) { console.error(LOG, '스크립트 처리 등록 실패', error); }
   }
   if (R.onUnload) {
@@ -5991,7 +6009,6 @@ details.more.danger summary{color:var(--tx2)}
         R.removeRisuReplacer('beforeRequest', beforeRequestHandler),
         R.removeRisuReplacer('afterRequest', afterRequestHandler),
         R.removeRisuScriptHandler ? R.removeRisuScriptHandler('input', loreInputHandler) : null,
-        R.removeRisuScriptHandler ? R.removeRisuScriptHandler('display', loreDisplayHandler) : null,
         buttonPartId && R.unregisterUIPart ? R.unregisterUIPart(buttonPartId) : null,
         flushVectors(), flushStory(), flushCards(), flushMem(), flushUsage(),
       ]);
