@@ -1,7 +1,7 @@
 //@name jevarchive
-//@display-name 🏛️JevArchive 2.2.1
+//@display-name 🏛️JevArchive 2.3.0
 //@api 3.0
-//@version 2.2.1
+//@version 2.3.0
 //@update-url https://raw.githubusercontent.com/happydesk213124/JevArchive2/main/jevarchive.js
 //@arg jev_api_key string (선택) Jev API 키. JevArchive 화면의 설정에서 넣어도 됩니다.
 
@@ -515,6 +515,7 @@
   let windowHead = null;
   const WINHEAD_KEY = (key) => `${KEY}${key}~w`;
   function sentUpto() {
+    if (windowHead && lastWindowLen && timeline[timeline.length - lastWindowLen]?.key === windowHead) return timeline.length - lastWindowLen;
     if (windowHead) for (let i = timeline.length - 1; i >= 0; i--) if (timeline[i].key === windowHead) return i;
     return Math.max(0, timeline.length - (lastWindowLen || 0));
   }
@@ -584,7 +585,8 @@
 
   /** 마지막 요청 이후 timeline 끝을 이번 요청과 맞춘다. 겹치는 부분은 이번 요청 글로 바꾸고(고친 메시지), 새 것은 붙인다. */
   function syncWindow(entries) {
-    const TAIL = 60;
+    // 전송된 대화 전체가 겹칠 수 있다. 삭제·리롤도 끝에서 조금 더 찾아본다.
+    const TAIL = entries.length + 8;
     const from = Math.max(0, timeline.length - TAIL);
     const prev = timeline.slice(from);
     const s = overlapStart(prev, entries);
@@ -616,7 +618,7 @@
       if (L < 2) break;
       if (!head.some(c => same(prev[i], c))) continue; // 겹침은 이번 요청에 있는 메시지에서 시작해야 한다
       let j = 0, hit = 0;
-      for (let k = i; k < prev.length; k++) { const at = head.findIndex((c, x) => x >= j && same(prev[k], c)); if (at >= 0) { hit++; j = at + 1; } }
+      for (let k = i; k < prev.length; k++) { let at = j; while (at < head.length && !same(prev[k], head[at])) at++; if (at < head.length) { hit++; j = at + 1; } }
       if (hit >= Math.max(2, Math.ceil(L / 2))) return i;
     }
     return prev.length;
@@ -683,13 +685,14 @@
     let chat = null;
     try { chat = await R.getChatFromIndex(charIndex, chatIndex); } catch { }
     const id = { key: `${characterCache.chaId}_${chat?.id || `idx${chatIndex}`}`, char: characterCache.name, chat: chat?.name ?? '' };
-    identityCache = { charIndex, chatIndex, id };
+    identityCache = { charIndex, chatIndex, id, bound: chat?.bindedPersona };
     return { ...id, chatObj: chat };
   }
 
   async function personaName(chat) {
     try {
       const db = await R.getDatabase?.(['personas', 'selectedPersona']);
+      if (identityCache) identityCache.selected = db?.selectedPersona;
       const personas = db?.personas ?? [];
       const bound = chat?.bindedPersona ? personas.find(p => p.id === chat.bindedPersona) : null;
       return bound?.name ?? personas[db?.selectedPersona]?.name ?? '';
@@ -701,8 +704,18 @@
     const id = await readChatIdentity();
     if (!id) return false;
     chatLabel = { char: id.char, chat: id.chat };
-    if (id.key === chatKey) return true;
+    if (id.key === chatKey) {
+      const cached = identityCache;
+      if (id.cached && cached && !cached.bound) {
+        try {
+          const db = await R.getDatabase?.(['selectedPersona']);
+          if (cached === identityCache && db && db.selectedPersona !== cached.selected) await refreshPersona(null);
+        } catch { /* 일시적으로 읽지 못하면 기존 페르소나 유지 */ }
+      }
+      return id.key === chatKey;
+    }
     if (chatKey) { void flushVectors(); void flushStory(); void flushCards(); void flushMem(); }
+    resetPeopleView();
     chatKey = id.key;
     const persona = await personaName(id.chatObj);
     personaCache = persona && persona !== 'User' ? persona : '';
@@ -1103,7 +1116,7 @@ let lastRescue = null;
   // ══════════════════════════════════════════════════════════════════════
   //
   // 기억(원문 조각)과 따로, 화면과 "지금 장면" 줄에 쓰는 가벼운 장부. 채팅마다 플러그인 저장소에 몇 KB.
-  // 분석은 답장이 온 뒤 뒤에서 한다 (보낼 때 느려지지 않게). Jev 호출은 한 번에 1~2번.
+  // 기억과 이야기 정리를 보낸 뒤 실행하고, 두 작업이 끝나면 미해결 항목을 검사한다.
   //
   // people:  { 이름: { name, kind: 'char'|'persona'|'npc', aliases: [], count, first, last } }  (first/last: 메시지 번호)
   // pairs:   { "A|B": { a, b, co, aff, type, last, events: [{ mi, ck, d, at, note }] } }  (aff: -10~10)
@@ -1217,7 +1230,7 @@ let lastRescue = null;
 
   // ── 인물 ──
   const SPEAKER_LINE = /^[ \t]*(?:[-*•>]+[ \t]*)?(?:\*\*|__)?([가-힣A-Za-z][가-힣A-Za-z0-9·._ -]{0,14}?)(?:\*\*|__)?[ \t]*(?:\(([^)\n]{1,20})\))?[ \t]*(?:\*\*|__)?[ \t]*[:：][ \t]*(["“”'‘’「『][\s\S]*)$/u;
-  const NAME_STOP = new Set(['이름', '직책', '날짜', '기록', '장부', '문서', '일지', '메모', '물건', '주인', '화물', '항목', '내용', '표식', '도구', '장소', '위치', '선원', '주민', '손님', '사람들', '아이', '남자', '여자', '상대', '누군가', '모두들', '자기', '본인', '그녀', '그는', '그가', '그를', '그의', '우리', '저희', '너희', '사람', '자신', '모두', '이것', '그것', '저것', '여기', '거기', '저기', '오늘', '내일', '어제', '지금', '이제', '나중', '처음', '마지막', '하나', '무엇', '누구', '어디', '언제', '정말', '그냥', '조금', '아주', '너무', '다시', '서로', '모습', '생각', '마음', '목소리', '얼굴', '시간', '이야기', '대답', '질문', '사실', '문제', '이유', '순간', '정도', '부분', '자리', '주변', '앞', '뒤', '안', '밖', '위', '아래', 'user', 'char', 'narrator', 'system', '나레이터', '시스템', '상태창']);
+  const NAME_STOP = new Set(['없', '이름', '직책', '날짜', '기록', '장부', '문서', '일지', '메모', '물건', '주인', '화물', '항목', '내용', '표식', '도구', '장소', '위치', '선원', '주민', '손님', '사람들', '아이', '남자', '여자', '상대', '누군가', '모두들', '자기', '본인', '그녀', '그는', '그가', '그를', '그의', '우리', '저희', '너희', '사람', '자신', '모두', '이것', '그것', '저것', '여기', '거기', '저기', '오늘', '내일', '어제', '지금', '이제', '나중', '처음', '마지막', '하나', '무엇', '누구', '어디', '언제', '정말', '그냥', '조금', '아주', '너무', '다시', '서로', '모습', '생각', '마음', '목소리', '얼굴', '시간', '이야기', '대답', '질문', '사실', '문제', '이유', '순간', '정도', '부분', '자리', '주변', '앞', '뒤', '안', '밖', '위', '아래', 'user', 'char', 'narrator', 'system', '나레이터', '시스템', '상태창']);
   const PERSON_PARTICLE = /^([가-힣]{2,4})(은|는|이|가|에게|한테|께서|와|과|의|를|을|도|아|야|씨|님)$/u;
   // 한 글자 이름 (벤 · 솔 · 휘): 흔한 한 글자 낱말은 뺀다
   const ONE_PARTICLE = /^([가-힣])(은|는|이|가|에게|한테|께서|와|과|를|을|도|아|야|씨|님)$/u;
@@ -1231,14 +1244,15 @@ let lastRescue = null;
     const out = [];
     for (const p of personList()) {
       if (p.hidden) continue;
-      const hit = nameForms(p).some(n => (n.length >= 2 ? t.includes(n) : new RegExp(`(^|[^가-힣])${n}(은|는|이|가|을|를|의|에게|와|과|도|야|아)`, 'u').test(t)));
+      // 이전 버전에서 생긴 '없' 카드도 '없는'·'없이'를 등장으로 세지 않는다.
+      const hit = nameForms(p).some(n => n !== '없' && (n.length >= 2 ? t.includes(n) : new RegExp(`(^|[^가-힣])${n}(은|는|이|가|을|를|의|에게|와|과|도|야|아)`, 'u').test(t)));
       if (hit) out.push(p.name);
     }
     return out;
   }
   function addPerson(name, kind = 'npc') {
     name = String(name ?? '').trim();
-    if (!name || name.length > 16 || NAME_STOP.has(name.toLowerCase()) || story.rejected.includes(name)) return null;
+    if (!name || name.length > 16 || NAME_STOP.has(name.toLowerCase()) || (kind === 'npc' && story.rejected.includes(name))) return null;
     for (const p of personList()) if (nameForms(p).includes(name)) return p;
     // 이름표 꼬리: 미연_maid_form · 미연_2 · 미연(교복) · 미연-어린시절 → 미연으로 자동 합침 (인물 탭에서 분리할 수 있다)
     const v = variantOf(name);
@@ -1263,8 +1277,24 @@ let lastRescue = null;
     if (!base || base === name) return null;
     return { base, tail: segs.filter(s => s !== base).join(' ') };
   }
-  /** 캐릭터 · 페르소나 · 대사 줄 화자는 모델 없이 인물로 등록 */
+  // 관계도와 다중 선택은 해당 채팅과 페르소나에만 유효하다.
+  function resetPeopleView() {
+    Object.assign(ui, { gFocus: null, gAll: false, layout: null, layoutSig: '', graph: { x: 0, y: 0, k: 1 },
+      peopleQ: '', selectedPeople: null, sheet: null });
+  }
+  async function refreshPersona(chat) {
+    const room = chatKey;
+    const name = await personaName(chat);
+    if (!name) return;
+    const next = name === 'User' ? '' : name;
+    if (room !== chatKey || next === personaCache) return;
+    personaCache = next;
+    resetPeopleView();
+    seedPeople();
+    saveStory();
+  }
   function seedPeople() {
+    for (const p of personList()) if (p.kind === 'persona' && p.name !== personaCache) p.kind = 'npc';
     if (characterCache.name) { const p = addPerson(characterCache.name, 'char'); if (p) p.kind = 'char'; }
     if (personaCache) { const p = addPerson(personaCache, 'persona'); if (p) p.kind = 'persona'; }
     // 예전에 따로 등록된 이름표 꼬리 인물(미연_maid_form)도 기본 이름으로 합친다 (분리했던 건 그대로)
@@ -1278,23 +1308,33 @@ let lastRescue = null;
     }
   }
   const LABEL_STOP2 = /^(?:목록|정보|이름|나이|직업|성격|외모|특징|관계|소지품|설명|대사|행동|생각|속마음|독백|나레이션|내레이션|시스템|알림|공지|제목|부제|시점|배경|상황|현재|다음|이전|오늘|내일|어제|결론|이유|방법|문제|정답|질문|대답|답변|선택|명령|규칙|조건|효과|설정|키워드|태그|분류|종류|등급|가격|수량|합계|총합|남은|잔액)$/u;
-  function speakersIn(text) {
+  const FIELD_NAME = /^(?:작업|할일|할 일|해야 할 일|진행도|대상|수상작|타이틀|전시회|혜택|감독|그래픽|알파테스트|에셋|엔진|장르|출시일|개발비|제작비|매출|보상|아이템|비용|일정|내용|상태창|게임명|게임 제목|NPC|content|font-family|color|display|background)$/i;
+  const fieldName = w => FIELD_NAME.test(w) || LABEL_STOP.test(w) || LABEL_STOP2.test(w) || NAME_STOP.has(w.toLowerCase());
+  // 상태창·코드에서 나온 줄은 화자 후보에서 제외한다.
+  const protectedText = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|<!--[\s\S]*?(?:-->|$)|<(style|script|textarea|title|pre|code|svg|math|select|template|xmp|noscript|table|iframe|object|button|details|form|canvas)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
+  const nestedCast = /(?:게임|작중|극중|소설|만화|작품|시나리오)\s*(?:내(?:부)?|속|에서|의|등장)|게임을? (?:개발|제작)|게임 기획|굿즈|마스코트|가상 캐릭터|NPC|엔피씨|in.game|merchandise/i;
+  function speakersIn(text, verify) {
     const out = [];
-    for (const line of String(text ?? '').split('\n')) {
+    for (const line of String(text ?? '').replace(protectedText, '\n').split('\n')) {
       const m = SPEAKER_LINE.exec(line);
       // "바다가 반짝였다. 하윤: "…"처럼 짧은 서술 뒤에 이름표가 오면 문장 끝 뒤만 이름으로 (통째로 이름이 되던 것)
       const nm = m ? (/[.!?…]\s/u.test(m[1]) ? m[1].split(/[.!?…]\s+/u).pop().trim() : m[1].trim()) : '';
-      if (m && nm && (nm === m[1].trim() || !/\s/.test(nm)) && !NAME_STOP.has(nm.toLowerCase())) { out.push(nm); continue; }
+      if (m && nm && (nm === m[1].trim() || !/\s/.test(nm)) && !fieldName(nm)) { out.push(nm); continue; }
       // 문단 가운데 대사: "… 떨렸다. 하린 (calm): "…" (문장 맨 앞 · 띄어쓰기 없는 이름만)
       for (const s of sentencesOf(line).slice(1)) {
         const k = SPEAKER_LINE.exec(s);
         const w = k?.[1].trim();
-        if (w && !/\s/.test(w) && !NAME_STOP.has(w.toLowerCase())) out.push(w);
+        if (w && !/\s/.test(w) && !fieldName(w)) out.push(w);
       }
       // 따옴표 없는 이름표: "민수: 형, 오늘도 컵라면이야?" (줄 맨 앞이나 문단 가운데 문장 맨 앞). 한글 이름 2~6자, 상태창 칸 · 설정 칸은 빼고
       for (const s of sentencesOf(line)) {
         const k = /^[ \t]*(?:\*\*|__)?([가-힣]{2,6})(?:\*\*|__)?[ \t]*(?:\([^)\n]{1,20}\))?[ \t]*[:：][ \t]*(?!["“”'‘’「『])([^:：\n]*[가-힣][^:：\n]*)$/u.exec(s);
-        if (k && !LABEL_STOP.test(k[1]) && !LABEL_STOP2.test(k[1]) && !NAME_STOP.has(k[1])) out.push(k[1]);
+        if (k && !fieldName(k[1])) {
+          const w = k[1];
+          // 명확한 회화체만 바로 인정하고 짧은 칸·목록처럼 보이면 문맥으로 검증한다.
+          if (story.people[w] || /(?:왔어|할게|싶어|하자|잖아|했어|거야|이야|해요|세요|니까|있어|없어|안녕)[.!?…]/u.test(k[2])) out.push(w);
+          else verify?.add(w);
+        }
       }
     }
     return [...new Set(out)];
@@ -1306,7 +1346,7 @@ let lastRescue = null;
       if (!m) continue;
       const w = m[1];
       if (w.length === 1 && ONE_STOP.has(w)) continue;
-      if (NAME_STOP.has(w) || story.asked.includes(w) || story.rejected.includes(w)) continue;
+      if (fieldName(w) || story.asked.includes(w) || story.rejected.includes(w)) continue;
       if (personList().some(p => nameForms(p).includes(w))) continue;
       out.set(w, (out.get(w) ?? 0) + 1);
     }
@@ -1395,6 +1435,7 @@ let lastRescue = null;
     if (!timeline.length) return;   // 채팅을 아직 못 읽었으면 건드리지 않는다
     for (const t of story.threads) {
       if (t.ck) { const mi = keyMi(ckKey(t.ck)); t.gone = mi == null; if (mi != null) t.mi = mi; }
+      if (t.status === 'done' && t.closedKey && keyMi(t.closedKey) != null) t.closedMi = keyMi(t.closedKey);
       if (t.status === 'done' && t.closedKey && keyMi(t.closedKey) == null) { t.status = 'open'; t.reopenKey = t.closedKey; delete t.closedKey; }
       else if (t.status === 'open' && t.reopenKey && keyMi(t.reopenKey) != null) { t.status = 'done'; t.closedKey = t.reopenKey; delete t.reopenKey; }
     }
@@ -1512,14 +1553,24 @@ let lastRescue = null;
     const room = chatKey;
     const moved = () => chatKey !== room;
     const runChunks = mis.flatMap(mi => msgChunkIds(mi).map(id => chunks[id]));
-    for (const mi of mis) for (const n of speakersIn(timeline[mi].text)) addPerson(n);
+    const verify = new Set();
+    for (const mi of mis) {
+      const text = timeline[mi].text;
+      const nested = nestedCast.test(text) || nestedCast.test(timeline[mi - 1]?.text ?? '');
+      for (const n of speakersIn(text, verify)) {
+        if (nested) verify.add(n);
+        else if (!verify.has(n)) addPerson(n);
+      }
+    }
     const cands = new Map();
-    for (const c of runChunks) for (const [w, n] of nameCandidates(c.text)) cands.set(w, (cands.get(w) ?? 0) + n);
+    for (const c of runChunks) for (const [w, n] of nameCandidates(c.text.replace(protectedText, ' '))) cands.set(w, (cands.get(w) ?? 0) + n);
     // 이름 후보는 정리할 때마다 누적해서 센다 (한 번에 1~2번씩만 나와도 모이면 묻는다). 두 글자 이상 2번, 한 글자 3번
     const seen = (story.candSeen ??= {});
+    delete seen['없']; // 이전 버전에서 누적한 후보
     for (const [w, n] of cands) seen[w] = (seen[w] ?? 0) + n;
     const known = new Set(personList().flatMap(p => nameForms(p)));
     const ask = Object.entries(seen).filter(([w, n]) => n >= (w.length === 1 ? 3 : 2) && !known.has(w) && ![...known].some(f => f.length > w.length && f.startsWith(w)) &&!story.asked.includes(w) && !story.rejected.includes(w)).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([w]) => w);
+    for (const w of verify) if (!known.has(w) && !story.rejected.includes(w) && !ask.includes(w)) ask.push(w);
     for (const w of ask) delete seen[w];
     if (Object.keys(seen).length > 600) story.candSeen = Object.fromEntries(Object.entries(seen).sort((a, b) => b[1] - a[1]).slice(0, 300));
     // 배경 글: 조각마다 P번호. 질문은 번호로 가리킨다 (같은 글을 질문마다 또 보내지 않는다). 너무 길면 조각마다 고르게 줄인다
@@ -1531,11 +1582,11 @@ let lastRescue = null;
     if (ask.length) {
       const q = {};
       const seen = (w) => { for (const c of runChunks) { const x = sentencesOf(c.text).find(t => t.includes(w)); if (x) return clip(x, 160); } return ''; };
-      ask.forEach((w, i) => { q[`n${i}`] = { type: 'noul', instructions: `In «${seen(w)}», is «${w}» the proper name of a specific person or character (or a title used as their name)? Answer no for common nouns like "name", "owner", "sailor", places, objects, and groups.` }; });
+      ask.forEach((w, i) => { q[`n${i}`] = { type: 'noul', instructions: `In «${seen(w)}», is «${w}» the proper name of an actual participant in the main scene? Accept a named character interacting in this story. Reject labels, job titles, objects, products, mascots and characters only depicted in a game, script or other work being discussed or created within the story.` }; });
       try {
         const a = await callJev(state, q);
         if (moved()) return 0;
-        ask.forEach((w, i) => { story.asked.push(w); if (Number(a[`n${i}`]?.noul ?? 0) >= 0.75) addPerson(w); else story.rejected.push(w); });
+        ask.forEach((w, i) => { if (!story.asked.includes(w)) story.asked.push(w); if (Number(a[`n${i}`]?.noul ?? 0) >= 0.75) addPerson(w); });
       } catch (error) { setError('인물 판정', error); }
     }
     // 등장 횟수 · 함께 나온 짝 (무료)
@@ -1543,9 +1594,9 @@ let lastRescue = null;
     const peopleOfMsg = new Map();
     const withPrev = (sents, k) => { const x = sents[k]; if (x == null) return null; return k > 0 && unquote(x).replace(/[^\p{L}\p{N}]/gu, '').length < 10 ? `${sents[k - 1]} ${x}` : x; };
     const selfAuthor = (c) => (timeline[c.mi]?.role === 'user' && personaCache && story.people[personaCache] && !speakersIn(timeline[c.mi].text).length ? personaCache : '');
-    const msgPeople = (mi) => { if (mi < 0 || !timeline[mi]) return []; if (!peopleOfMsg.has(mi)) peopleOfMsg.set(mi, [...new Set([...speakersIn(timeline[mi].text), ...peopleIn(timeline[mi].text)])]); return peopleOfMsg.get(mi); };
+    const msgPeople = (mi) => { if (mi < 0 || !timeline[mi]) return []; if (!peopleOfMsg.has(mi)) peopleOfMsg.set(mi, [...new Set([...speakersIn(timeline[mi].text).filter(n => Object.hasOwn(story.people, n)), ...peopleIn(timeline[mi].text)])]); return peopleOfMsg.get(mi); };
     for (const c of runChunks) {
-      const names = peopleIn(c.text);
+      const names = peopleIn(c.text.replace(protectedText, ' '));
       for (const n of names) { const p = story.people[n]; p.count++; p.first ??= c.mi; p.last = Math.max(p.last ?? 0, c.mi); }
       for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) {
         const pr = pairOf(names[i], names[j], true);
@@ -1572,17 +1623,6 @@ let lastRescue = null;
         .sort((a, b) => b.w - a.w || a.i - b.i).slice(0, CARD_MAX_SENTS).sort((a, b) => a.i - b.i);
       for (const x of ranked) cardJobs.push({ mi, pos: x.pos, s: x.s, cast, author, clauses: clausesOf(x.s) });
     }
-    const closeJobs = openThreads().filter(t => runChunks.some(c => { const ns = peopleIn(c.text); return ns.includes(t.who) || (t.to && ns.includes(t.to)); })).slice(0, 5);
-    const revealJobs = openSecrets().filter(t => runChunks.some(c => { const ns = peopleIn(c.text); return ns.includes(t.who) || (t.to && ns.includes(t.to)); })).slice(0, 4);
-    // 기억에서 온 약속 · 비밀 (약속 탭에 보이는 것)
-    const lastMi = Math.max(...mis);
-    const runText = runChunks.map(c => c.text).join('\n');
-    const runNames = new Set(peopleIn(runText));
-    const wordsOf = (t) => [...new Set(String(t).split(/\s+/).map(w => w.replace(/[^\p{L}\p{N}]/gu, '').replace(PARTICLE, '')).filter(w => w.length >= 2))];
-    const touched = (t) => (t.who && runNames.has(t.who)) || (t.to && runNames.has(t.to)) || peopleIn(t.text).some(n => runNames.has(n)) || wordsOf(t.text).filter(w => runText.includes(w)).length >= 2;
-    const memOpen = memThreads().filter(t => t.status === 'open' && t.mi < lastMi && touched(t));
-    const memClose = memOpen.filter(t => !isSecret(t)).slice(-5);
-    const memReveal = memOpen.filter(t => isSecret(t)).slice(-4);
     const q = {};
     pairJobs.forEach((j, i) => {
       q[`a${i}`] = { type: 'choice', instructions: `In this passage, how do ${j.pr.a} and ${j.pr.b} treat each other? (passage ${pid(j.c)})`, criteria: { closer: 'they grow closer, warmer, or more trusting', apart: 'tension, conflict, coldness, or distrust', none: 'no clear change or they do not really interact' } };
@@ -1606,10 +1646,6 @@ let lastRescue = null;
       q[`sf${i}`] = { type: 'choice', instructions: `In passage ${pid(j.c)}, from whom is it kept hidden?`, criteria: Object.fromEntries([...j.names.map(n => [n, n]), ['everyone', 'everyone else'], ['unclear', 'unclear']]) };
       q[`ss${i}`] = { type: 'choice', instructions: `Which sentence of passage ${pid(j.c)} states what the secret is?`, criteria: Object.fromEntries([...sents.map((s, k) => [`s${k}`, s]), ['none', 'none of these']]) };
     });
-    revealJobs.forEach((t, i) => { q[`v${i}`] = { type: 'noul', instructions: `In these new passages, does this secret come out (the person it was hidden from learns it, or it is exposed)? «${t.who} hides from ${t.to ?? 'everyone'}: ${t.text}»` }; });
-    closeJobs.forEach((t, i) => { q[`c${i}`] = { type: 'noul', instructions: `In these new passages, is this promise or plan fulfilled, cancelled, or no longer relevant? «${t.who}${t.to ? ` → ${t.to}` : ''}: ${t.text}»` }; });
-    memClose.forEach((t, i) => { q[`cm${i}`] = { type: 'noul', instructions: `In these new passages, is this promise or plan fulfilled, cancelled, or no longer relevant? «${t.who ? `${t.who}${t.to ? ` → ${t.to}` : ''}: ` : ''}${t.text}»` }; });
-    memReveal.forEach((t, i) => { q[`vm${i}`] = { type: 'noul', instructions: `In these new passages, does this secret come out (someone it was hidden from learns it, or it is exposed)? «${t.text}»` }; });
     cardJobs.forEach((j, i) => {
       const whoOpts = Object.fromEntries([...j.cast.map(c => [c, c]), ['none', 'no person acts (a fact, rule, or description)']]);
       const toOpts = Object.fromEntries([...j.cast.map(c => [c, `toward ${c}`]), ['alone', 'alone / to nobody in particular'], ['none', 'not an action toward someone']]);
@@ -1658,11 +1694,6 @@ let lastRescue = null;
           if (w && (isRecipient(j.c.text, w) || isVocative(j.c.text, w)) && !speakersIn(j.c.text).includes(w) && !isSubject(j.c.text, w)) w = '';
           story.threads.push({ id: ++story.seq, text, who: w, to: to && to !== 'none' && to !== w ? to : null, mi: j.c.mi, ck: ckOf(j.c), status: 'open', at: Date.now() });
         });
-        // 닫은 메시지 지문도 둔다: 그 메시지를 지우면 다시 열린다. 이번 묶음 중 약속 글과 낱말이 가장 많이 겹치는 메시지 (같으면 뒤쪽 · 없으면 마지막)
-        const closer = (t) => { const tg = gramsOf(t.text); let best = mis[mis.length - 1], bs = 0; for (const mi of mis) { let n = 0; for (const g of gramsOf(timeline[mi]?.text ?? '')) if (tg.has(g)) n++; if (n && n >= bs) { bs = n; best = mi; } } return best; };
-        const close = (t) => { const mi = closer(t); t.status = 'done'; t.closedMi = mi; t.closedKey = timeline[mi]?.key; delete t.reopenKey; };
-        closeJobs.forEach((t, i) => { if (Number(a[`c${i}`]?.noul ?? 0) >= 0.7) close(t); });
-        revealJobs.forEach((t, i) => { if (Number(a[`v${i}`]?.noul ?? 0) >= 0.7) close(t); });
         ptagJobs.forEach((j, i) => {
           (story.tagAsked ??= []).push(j.h);
           const ans = a[`t${i}`];
@@ -1671,9 +1702,6 @@ let lastRescue = null;
             .forEach(([k]) => addTag(j.person, j.nouns[Number(k.slice(1))], k[0] === 'p' ? 1 : -1, j));
         });
         if ((story.tagAsked?.length ?? 0) > 4000) story.tagAsked = story.tagAsked.slice(-3000);
-        const mt = (story.memThreads ??= {});
-        memClose.forEach((t, i) => { if (Number(a[`cm${i}`]?.noul ?? 0) >= 0.7) mt[t.key] = 'done'; });
-        memReveal.forEach((t, i) => { if (Number(a[`vm${i}`]?.noul ?? 0) >= 0.7) mt[t.key] = 'done'; });
         secretJobs.forEach((j, i) => {
           if (Number(a[`s${i}`]?.noul ?? 0) < 0.75) return;
           const [ss] = topChoice(a[`ss${i}`]);
@@ -1748,9 +1776,107 @@ let lastRescue = null;
     return [a?.choice ?? null, Number(a?.confidence ?? (a?.choice ? 1 : 0))];
   }
 
-  /** 보낸 뒤 뒤에서: 새로 빠진 메시지를 몇 개씩 기억(조각 · 꼬리표 · 임베딩)과 이야기로 정리 */
+  // 기억 꼬리표와 이야기 정리가 모두 끝난 뒤 검사한다. 최근 전송 창은 제외한다.
+  function memStatus(key) {
+    const evidence = story.memEvidence?.[key];
+    if (evidence && keyMi(evidence.key) == null) return 'open';
+    return story.memThreads?.[key] ?? 'open';
+  }
+  function resolvedFacts() {
+    const done = new Set();
+    for (const t of liveThreads()) if (t.status !== 'open') done.add(`${isSecret(t) ? 'secret' : 'promise'}:${t.mi}`);
+    return f => done.has(`${f.kind}:${f.mi}`) || memStatus(factKey(f)) !== 'open';
+  }
+  function resolutionQuestion(t, first) {
+    const when = t.mi < first ? 'in these messages' : `strictly AFTER M${t.mi + 1}`;
+    const test = isSecret(t)
+      ? `Does ${t.to || 'the public'} actually learn the specific secret kept by ${t.who || 'someone'} ${when}? A hint, suspicion, private thought or telling a different person does not count.`
+      : `Is this exact commitment by ${t.who || 'the speaker'}${t.to ? ' to ' + t.to : ''} clearly fulfilled, cancelled or definitively broken ${when}? Plans, delay, a reminder or partial progress do not count.`;
+    return { type: 'noul', instructions: `${test} Require direct evidence in the story. «${t.text}»` };
+  }
+  async function reviewThreads(mis, progress) {
+    const owner = story, room = chatKey, end = sentUpto();
+    const rows = [...new Set(mis)].filter(i => i >= 0 && i < end).sort((a,b) => a-b);
+    if (!rows.length) return 0;
+    let pending = allThreads().filter(t => t.status === 'open' && t.mi < rows.at(-1));
+    let count = 0;
+    const current = () => story === owner && room === chatKey;
+    const snapshot = rows.map(mi => timeline[mi].key);
+    for (let i = 0; i < rows.length && pending.length; i += 8) {
+      const ids = rows.slice(i, i+8), last = ids.at(-1);
+      const jobs = pending.filter(t => t.mi < last && t.status === 'open');
+      if (!jobs.length) continue;
+      const keys = snapshot.slice(i, i+8);
+      const check = () => {
+        if (!current() || last >= sentUpto() || ids.some((mi,j) => timeline[mi]?.key !== keys[j]))
+          throw new Error('채팅이나 검사 범위가 바뀌어 검사를 중단했어요.');
+      };
+      check();
+      progress?.(i, rows.length);
+      const state = ids.map(mi => `M${mi+1} (${timeline[mi].role}): ${flat(stripStatusLines(memText(timeline[mi].text.replace(protectedText, ' '))))}`).join('\n');
+      const q = {};
+      const indexed = jobs.map((t,j) => {
+        const id = (isSecret(t) ? 'v' : 'c') + (t.src === 'mem' ? 'm' : '') + j;
+        q[id] = resolutionQuestion(t, ids[0]);
+        return { t, id };
+      });
+      const a = await callJev(state, q);
+      check();
+      if (indexed.some(({id}) => !Number.isFinite(Number(a[id]?.noul))))
+        throw new Error('Jev 응답에 빠진 판정이 있어요. 미해결 항목을 다시 검사해 주세요.');
+      const yes = indexed.filter(({id}) => Number(a[id]?.noul) >= 0.7);
+      // 긍정 판정에만 근거 위치와 종료 이유를 추가로 묻는다.
+      const detail = {};
+      for (const {t,id} of yes) {
+        const criteria = { none: 'no clear evidence after the original event' };
+        for (const mi of ids) if (mi > t.mi) criteria['m'+mi] = `M${mi+1}`;
+        detail['at'+id] = { type: 'choice', instructions: `Which message first proves this? ${q[id].instructions}`, criteria };
+        if (!isSecret(t)) detail['why'+id] = { type: 'choice', instructions: `What actually happened? ${q[id].instructions}`,
+          criteria: { cancelled: 'explicitly called off or released', broken: 'definitively broken or failed', done: 'fulfilled' } };
+      }
+      if (!yes.length) continue;
+      const evidence = await callJev(state, detail);
+      check();
+      for (const {t,id} of yes) {
+        const [at,confidence] = topChoice(evidence['at'+id]);
+        if (!/^m\d+$/.test(at || '') || confidence < 0.5) continue;
+        const mi = Number(at.slice(1));
+        if (mi <= t.mi || !ids.includes(mi)) continue;
+        const [why,p] = topChoice(evidence['why'+id]);
+        const reason = isSecret(t) ? 'done' : p >= 0.6 && ['broken','cancelled','done'].includes(why) ? why : 'ended';
+        if (t.src === 'mem') {
+          if (memStatus(t.key) !== 'open') continue;
+          (story.memThreads ??= {})[t.key] = 'done';
+          (story.memEvidence ??= {})[t.key] = { key: timeline[mi].key, reason };
+        } else {
+          if (t.status !== 'open' || !story.threads.includes(t)) continue;
+          Object.assign(t, { status: 'done', closedMi: mi, closedKey: timeline[mi].key, reason });
+          delete t.reopenKey;
+        }
+        t.status = 'done';
+        count++;
+        saveStory();
+      }
+      pending = pending.filter(t => t.status === 'open');
+    }
+    progress?.(rows.length,rows.length);
+    return count;
+  }
+  async function recheckThreads(progress) {
+    if (!ready()) throw new Error('Jev 연결 설정을 먼저 확인해 주세요.');
+    if (storyAll) throw new Error('이미 정리 중이에요.');
+    const room = chatKey;
+    storyAll = (async () => {
+      await storyJob;
+      if (!room || chatKey !== room) throw new Error('현재 채팅을 다시 확인해 주세요.');
+      const n = await reviewThreads(Array.from({length: sentUpto()}, (_,i) => i), progress);
+      await flushStory();
+      return n;
+    })().finally(() => { storyAll = null; });
+    return storyAll;
+  }
   function queueStory() {
-    if (storyJob || !chatKey) return;
+    if (storyJob || storyAll || !chatKey) return;
     const mtodo = memBacklog().slice(-8).reverse();              // 기억은 최근 것부터 (지금 대화와 가까운 기억이 먼저)
     const todo = settings.story ? storyBacklog().slice(0, 8) : []; // 이야기 정리는 순서대로 (관계 · 약속이 시간 순서라)
     // 바뀐 정보 판정: 저장이 끝난 뒤 오래된 것부터 (보낼 때마다 60조각까지)
@@ -1764,6 +1890,10 @@ let lastRescue = null;
       const story1 = () => (todo.length && chatKey === key ? timed(tr, '이야기 분석', () => analyzeMessages(todo), `메시지 ${todo.length}개`) : null);
       if ((settings.jevParallel ?? 2) >= 2) await Promise.all([mem1(), story1()]);
       else { await mem1(); await story1(); }
+      if (chatKey === key && settings.story && (todo.length || mtodo.length)) {
+        try { await timed(tr, '약속 · 비밀 검사', () => reviewThreads([...todo, ...mtodo])); }
+        catch (error) { if (chatKey === key) setError('약속 · 비밀 검사', error); }
+      }
       const st = chatKey === key && !storyAll && settings.latest !== false ? supBacklog().slice(0, 60) : [];
       if (st.length) await timed(tr, '바뀐 정보 판정', () => supersedeFor(st), `조각 ${st.length}개`);
       // 2.1 전에 만든 기억: 중요도 · 동사를 최근 것부터 조금씩 (보낼 때마다 24조각까지)
@@ -1798,6 +1928,8 @@ let lastRescue = null;
           if (par === 1) { await memLane(1); await storyLane(); }
           else if (!todo.length) await memLane(par);
           else await Promise.all([memLane(par - 1), storyLane()]);
+          if (chatKey === room && settings.story)
+            await reviewThreads([...todo, ...mtodo], (d,n) => onProgress?.(d,n,'약속 · 비밀 검사'));
         }, () => `${done}/${total}`);
       } finally { endTrace(tr); }
       if (chatKey === room && settings.latest !== false && supBacklog().length) { onProgress?.(0, 1, '바뀐 정보'); try { await supersedeAll((d, t) => onProgress?.(d, t, '바뀐 정보')); } catch (error) { setError('바뀐 정보 판정', error); } }
@@ -1944,6 +2076,7 @@ let lastRescue = null;
     return jobs.sort((x, y) => y.strength - x.strength);
   }
   function addTag(person, word, d, j) {
+    if (!story.people[person]) return;
     if (!person || !word) return;
     const t = ((story.tags ??= {})[person] ??= {})[word] ??= { s: 0, n: 0 };
     t.s = Math.max(-9, Math.min(9, t.s + d));
@@ -2104,9 +2237,15 @@ let lastRescue = null;
     saveStory();
   }
   function hidePerson(name) {
-    if (!story.people[name]) return;
+    const person = story.people[name];
+    if (!person || person.kind !== 'npc') return;
+    for (const n of nameForms(person)) {
+      if (!story.rejected.includes(n)) story.rejected.push(n);
+      if (story.autoAliases) delete story.autoAliases[n];
+      if (story.candSeen) delete story.candSeen[n];
+    }
     delete story.people[name];
-    story.rejected.push(name);
+    if (ui.gFocus === name) ui.gFocus = null;
     if (story.tags) delete story.tags[name];
     for (const k of Object.keys(story.pairs)) if (k.split('|').includes(name)) delete story.pairs[k];
     saveStory();
@@ -2563,8 +2702,15 @@ Begin every reply with one status line, then the story:
 e.g. [2024-05-03 (금) ◆ 18:20 ◆ 해변 카페 ◆ 맑음]
 Keep the in-story calendar consistent: move the date and time forward only as the story moves, and keep the same place name while the scene stays there.
 </JevScene>`;
-  // 채팅 화면에서만 "이름:"을 숨긴다: 줄 맨 앞 이름 + 쌍점 + 바로 따옴표일 때만 (Location: 같은 상태줄은 그대로). 모델 · 기억에는 그대로
-  const NL_HIDE = { comment: 'jev-hide-name', type: 'editdisplay', ableFlag: true, flag: 'g<order -10250>', in: '(^|\\n)([ \\t>*_]*)[^\\n:："“\'‘「『*]{1,24}?[ \\t]*[:：][ \\t]*(?=["“\'‘「『])', out: '$1$2' };
+  // 보호 영역은 통째로 소비해 그대로 돌려준다. 대사 앞의 인라인 태그와 들여쓰기도 보존한다.
+  const NL_OPEN = String.raw`(?:<(?:span|p|div|em|b|i|strong|small|blockquote|font|u|mark|q|s|a|br)(?:[ \t][^<>\n]*)?/?>[ \t]*)*`;
+  const NL_LABEL = [LABEL_STOP, LABEL_STOP2, FIELD_NAME].map(r => r.source.slice(1, -1)).join('|');
+  const NL_HIDE = {
+    comment: 'jev-hide-name', type: 'editdisplay', ableFlag: true, flag: 'gi<order -10250><onx>',
+    in: '(' + protectedText.source.replace('\\1', '\\2') + ')' +
+      String.raw`|((?:^|\n)[ \t>]*${NL_OPEN})(?!(?:\*\*|__)?(?:${NL_LABEL})(?:\*\*|__)?[ \t]*[:：])(?:\*\*|__)?[가-힣ㄱ-ㅎㅏ-ㅣ一-龥ぁ-ヿA-Za-z][가-힣ㄱ-ㅎㅏ-ㅣ一-龥ぁ-ヿA-Za-z0-9·._ -]{0,23}?(?:\*\*|__)?[ \t]*(?:\([^<>{}\n()]{1,40}\)[ \t]*)?[:：][ \t]*(?=${NL_OPEN}["“'‘「『])`,
+    out: '$1$3',
+  };
 
   // ── 연출 카드 → 질문 카드: 기억이 있어야 살릴 수 있는 연출은, 감독이 그 카드를 고른 턴에 이 질문으로 기억도 같이 찾는다 ──
   const DIR_ASK = {
@@ -2754,9 +2900,9 @@ Keep the in-story calendar consistent: move the date and time forward only as th
   /** 꼬리표 이름 후보: 그 메시지 · 앞 메시지에 나온 사람 + 대사 이름표 + 말한 사람 */
   function tagNames(mi, msgText, prevText) {
     const out = [];
-    const add = (n) => { const p = n && personList().find(x => nameForms(x).includes(n)); const name = p ? p.name : n; if (name && !(p?.hidden) && !out.includes(name)) out.push(name); };
+    const add = (n) => { const p = n && personList().find(x => nameForms(x).includes(n)); const name = p ? p.name : n; if (name && (p || !story.rejected.includes(name)) && !(p?.hidden) && !out.includes(name)) out.push(name); };
     for (const n of peopleIn(`${prevText}\n${msgText}`)) add(n);
-    for (const n of speakersIn(msgText)) add(n);
+    for (const n of speakersIn(msgText)) if (!nestedCast.test(msgText) || story.people[n]) add(n);
     // 아직 인물 장부에 없는 이름 후보 (이야기 정리보다 기억 정리가 먼저 돌 수 있어서): 조사가 붙은 2~4글자, 자주 나온 순
     for (const [w] of [...nameCandidates(msgText)].sort((a, b) => b[1] - a[1]).slice(0, 4)) add(w);
     add(whoOf(mi));
@@ -3088,18 +3234,18 @@ Keep the in-story calendar consistent: move the date and time forward only as th
     return { sc: new Map(list.map((f, i) => [f.id, memScore(a[`r${i}`])])), need, keep: kp };
   }
   /** 기억 한 줄: #번호 [약속/비밀] 누가+누구랑→누구에게 ∵왜 ⊘모르게: 원문 (원문에 이미 있는 이름 · 이유는 뺀다) */
-  function memLine(f, castSet, forJudge = false) {
+  function memLine(f, castSet, forJudge = false, closed = false) {
     const t = f.tag ?? {};
     const has = (n) => !!n && f.sent.includes(n);
     const bits = [];
-    if (t.k === 'promise' || t.k === 'secret') bits.push(t.k);
+    if (t.k === 'promise' || t.k === 'secret') bits.push(closed ? 'past ' + t.k : t.k);
     let names = '';
     if (t.w && (!has(t.w) || t.k === 'promise' || t.k === 'secret')) names += t.w;
     if (t.c && !has(t.c)) names += `+${t.c}`;
     if (t.m && (!has(t.m) || t.k === 'promise')) names += `→${t.m}`;
     if (names) bits.push(names);
     if (t.y && !f.sent.includes(t.y.slice(0, 12))) bits.push(`∵${clip(t.y, 60)}`);
-    if (t.k === 'secret' && t.f) bits.push(`⊘${t.f}${castSet.has(t.f) ? '(here)' : ''}`);
+    if (!closed && t.k === 'secret' && t.f) bits.push(`⊘${t.f}${castSet.has(t.f) ? '(here)' : ''}`);
     if (t.o) { const nw = factAt(t.o[0], t.o[1]); if (nw) bits.push(`old→#${nw.mi + 1}`); }
     const clk = memClock[f.mi] ?? {};
     const lead = forJudge ? `[${[clk.d, clk.place].filter(Boolean).join(' ')}] ` : '';
@@ -3147,7 +3293,7 @@ Keep the in-story calendar consistent: move the date and time forward only as th
     const inT = (f, fs) => [f.tag.w, f.tag.c, f.tag.m, f.tag.f].some(x => x && fs.includes(x));
     // 이야기 장부가 같은 메시지에서 이미 잡은 약속 · 비밀(열림 · 닫힘 모두)은 기억 꼬리표 쪽을 안 쓴다 (드러난 비밀이 다시 나오지 않게)
     const caught = new Set((settings.story ? liveThreads() : []).map(t => `${isSecret(t) ? 'secret' : 'promise'}:${t.mi}`));
-    const openMem = (f) => !caught.has(`${f.kind}:${f.mi}`) && (story.memThreads?.[factKey(f)] ?? 'open') === 'open';
+    const openMem = (f) => !caught.has(`${f.kind}:${f.mi}`) && memStatus(factKey(f)) === 'open';
     const threads = settings.story ? liveThreads().filter(t => t.status === 'open') : [];
     const q = (s) => `"${clip(unquote(s), 70)}"`;
     const lastTwo = (arr) => { const seen = new Set(); return arr.filter(x => (seen.has(x.mi) ? false : (seen.add(x.mi), true))).sort((x, y) => x.mi - y.mi).slice(-2); };
@@ -3178,6 +3324,7 @@ Keep the in-story calendar consistent: move the date and time forward only as th
   }
   const HOP_SEEDS = 4, HOP_MAX = 20;
   const KEEP_HEAD = 'Keep in the next reply (stated earlier, still true; do not contradict):';
+  const MEMORY_PRIORITY = 'Prioritize the current conversation over these historical notes. Promises may already be resolved, secrets revealed, and relationships or circumstances changed.';
   const MEM_LEGEND = 'Past pieces in original wording, oldest first. #=message no. A+B=together, →X=to/for X, ∵=reason, ⊘X=X must not know, old→#N=updated later, (=…)=real date.';
 
   /**
@@ -3355,10 +3502,12 @@ Keep the in-story calendar consistent: move the date and time forward only as th
       if (keepFacts.length >= KEEP_MAX) break;
     }
     const keepLines = keepFacts.length ? [KEEP_HEAD, ...keepFacts.map(f => `· #${f.mi + 1} "${clip(keySent(f), 120)}"`)] : [];
-    let used = estimateTokens(`[Memory]\n${headLines.join('\n')}\n${MEM_LEGEND}\n${dLine}\n${keepLines.join('\n')}\n[/Memory]`) + 4;
+    let used = estimateTokens(`[Memory]\n${headLines.join('\n')}\n${MEMORY_PRIORITY}\n${MEM_LEGEND}\n${dLine}\n${keepLines.join('\n')}\n[/Memory]`) + 4;
+    const resolved = resolvedFacts();
+    const renderFact = f => memLine(f, castSet, false, (f.kind === 'promise' || f.kind === 'secret') && resolved(f));
     const pick = new Set();
     const poolIdx = new Map(pool.map((f, i) => [f.id, i]));
-    const tryAdd = (id) => { if (id == null || pick.has(id) || !poolIdx.has(id)) return; const c = estimateTokens(memLine(get(id), castSet)) + 3; if (used + c > budget) return; pick.add(id); used += c; };
+    const tryAdd = (id) => { if (id == null || pick.has(id) || !poolIdx.has(id)) return; const c = estimateTokens(renderFact(get(id))) + 3; if (used + c > budget) return; pick.add(id); used += c; };
     for (const id of pinned) tryAdd(id);
     const ranked = [...scores].sort((a, b) => b[1] - a[1]);
     for (const [id, s] of ranked) if (s >= 1.5) tryAdd(id);
@@ -3372,9 +3521,9 @@ Keep the in-story calendar consistent: move the date and time forward only as th
       const c = memClock[f.mi] ?? {};
       const hd = [c.d, c.place].filter(Boolean).join(' · ');
       if (hd && hd !== lastHd) { lines.push(`— ${hd}`); lastHd = hd; }
-      lines.push(memLine(f, castSet));
+      lines.push(renderFact(f));
     }
-    const body = [...headLines, ...(lines.length ? [MEM_LEGEND, ...lines] : []), ...(dLine ? [dLine] : []), ...keepLines];
+    const body = [...headLines, ...(headLines.length || lines.length || dLine || keepLines.length ? [MEMORY_PRIORITY] : []), ...(lines.length ? [MEM_LEGEND, ...lines] : []), ...(dLine ? [dLine] : []), ...keepLines];
     const block = body.length ? `[Memory]\n${body.join('\n')}\n[/Memory]` : '';
     const why = (f) => (pinned.has(f.id) ? 'pin' : f.fresh ? 'tail' : (scores.get(f.id) ?? 0) >= 0.8 ? 'pick' : 'near');
     // 벤치 진단용 (평소엔 아무 일도 안 한다): 후보 · 점수 · 넣은 것
@@ -3579,13 +3728,14 @@ Keep the in-story calendar consistent: move the date and time forward only as th
   function personWiki(name, limitMi = Infinity) {
     const forms = nameForms(story.people[name] ?? { name, aliases: [] });
     const is = (x) => !!x && forms.includes(x);
+    const resolved = resolvedFacts();
     const state = [], was = [], promises = [], secrets = [], heard = [], blind = [];
     for (const f of facts) {
       if (f.mi >= limitMi) break;
-      if (f.kind === 'talk' || f.ask) continue;
+      if (f.kind === 'talk' || f.ask || (['promise','secret'].includes(f.kind) && resolved(f))) continue;
       const t = f.tag;
       if (f.kind === 'fact' && is(t.w)) (t.o ? was : state).push(f);
-      else if (f.kind === 'promise' && (is(t.w) || is(t.m)) && (story.memThreads?.[factKey(f)] ?? 'open') === 'open') promises.push(f);
+      else if (f.kind === 'promise' && (is(t.w) || is(t.m))) promises.push(f);
       else if (f.kind === 'secret' && is(t.w)) secrets.push(f);
       if (f.kind === 'secret' && is(t.f)) blind.push(f);
       else if ((f.kind === 'fact' || f.kind === 'secret') && is(t.m) && !is(t.w)) heard.push(f);
@@ -3696,8 +3846,9 @@ Keep the in-story calendar consistent: move the date and time forward only as th
     const id = await readChatIdentity();
     if (!id) return false;
     // 다른 채팅이면 처음부터 연다. 방금 읽은 신원 캐시에는 채팅 본문이 없어서 지워야 원본을 다시 읽는다
-    if (id.key !== chatKey) { chatKey = ''; identityCache = null; return ensureChat(); }
+    if (id.key !== chatKey) { identityCache = null; return ensureChat(); }
     chatLabel = { char: id.char, chat: id.chat };
+    await refreshPersona(id.chatObj);
     await prepGreet(id.chatObj);
     const fresh = rawTimeline(id.chatObj);
     if (fresh.length && (fresh.length !== timeline.length || fresh.some((m, i) => m.key !== timeline[i]?.key))) { timeline = fresh; rebuildChunks(); }
@@ -3854,6 +4005,11 @@ a{color:var(--ac)}
 .tag{font-size:11px;padding:1px 7px;border-radius:6px;background:var(--s3);color:var(--tx2)}
 .tag.pin{background:rgba(244,184,96,.15);color:var(--gold)}
 .tag.tail{background:rgba(76,208,160,.12);color:var(--ok)}
+.pickbar{flex-wrap:wrap;gap:6px;margin:0 0 10px}
+.pickbox{display:grid;place-items:center;flex:none;width:20px;height:20px;border-radius:6px;border:1px solid var(--tx3);font-size:15px}
+.item[aria-checked="true"] .pickbox{background:var(--ac);color:var(--bg);border-color:var(--ac)}
+.item[aria-checked="true"]{background:rgba(128,128,255,.08)}
+.item:disabled{opacity:.6}
 .list{display:flex;flex-direction:column}
 .item{display:flex;align-items:center;gap:12px;padding:12px 4px;border-bottom:1px solid var(--line);background:none;border-left:0;border-right:0;border-top:0;text-align:left;width:100%;color:var(--tx)}
 .item:last-child{border-bottom:0}
@@ -3968,6 +4124,39 @@ svg.graph:active{cursor:grabbing}
 .spin{display:block;width:26px;height:26px;margin:0 auto 12px;border:3px solid var(--line);border-top-color:var(--ac);border-radius:50%;animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.sheet:has(.person-nav){padding-top:0}
+.sheet:has(.person-nav) .grab{margin-top:12px}
+.sheet:has(.person-nav) .sh{margin-bottom:6px}
+.sheet:has(.person-nav) .sh h3{overflow-wrap:anywhere}
+@media(min-width:900px){.sheet:has(.person-nav) .sh{padding-top:18px}}
+@media(max-width:899px){.sheet:has(.person-nav){height:88vh;height:88dvh}}
+.person-nav{position:sticky;top:0;z-index:5;background:var(--s1);padding:9px 0 0}
+.person-kinds .chip{min-height:34px;padding:0 14px}
+.person-kinds .chip.on{color:var(--ac);border-color:var(--acln);background:var(--acbg)}
+.person-actions,.person-tabs{display:flex;gap:6px}
+.person-actions .btn{min-height:37px;flex:1;padding:0 6px}
+.person-actions .btn:first-child{flex:1.55;color:var(--ac);background:var(--acbg);border-color:var(--acln)}
+.person-actions [aria-expanded=true]{border-color:var(--ac);color:var(--ac)}
+.person-tabs{margin-top:8px;border-bottom:1px solid var(--line2);gap:0}
+.person-tabs button{background:none;flex:1;border:0;border-bottom:2px solid transparent;color:var(--tx2);font-size:14px;font-weight:600;min-height:43px;white-space:nowrap;padding:0 2px}
+.person-tabs [aria-pressed=true]{color:var(--ac);border-color:var(--ac)}
+.person-kinds{margin:14px 0 8px}
+.person-editor{margin:12px 0;padding:10px;border:1px solid var(--line2);border-radius:14px;background:var(--bg2)}
+.person-editor .inp{flex:1;min-width:0;width:100%}
+#merge-options{max-height:min(220px,32dvh);overflow:auto;overscroll-behavior:contain}
+#merge-options .item{padding:8px 4px}
+.person-panel{overflow-wrap:anywhere}
+.person-panel .relrow .row:first-child{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,40%) auto;gap:5px}
+.person-panel .relrow .row:first-child>b{min-width:0;overflow-wrap:anywhere}
+.person-panel .relrow .row:first-child .btn{margin-left:0!important;padding:0 5px}
+.person-panel .relrow .affbar{min-width:36px}
+.person-panel .relrow .sel{max-width:100%}
+.person-panel .promise{gap:8px;padding:10px}
+@media(max-width:380px){
+  .person-actions{gap:4px}
+  .person-actions .btn,.person-tabs button{font-size:12.5px;padding:0 3px}
+  .person-actions svg{display:none}
+}
 .sh{display:flex;align-items:center;gap:12px;margin-bottom:14px}
 .sh .t{flex:1;min-width:0}
 .sh h3{margin:0;font-size:19px;letter-spacing:-.01em}
@@ -4172,6 +4361,13 @@ details.more.danger summary{color:var(--tx2)}
   const TAB_OF = { news: 'settings', qcards: 'cards' };
   // 업데이트 내역 (새 버전이 위)
   const CHANGELOG = [
+    ['2.3.0', '2026-12-26', [
+      '인물 상세는 관계부터 열려요. 위키, 행적, 약속·비밀을 탭으로 나누고 관계도 중심, 합치기, 별명, 숨기기를 위에 고정했어요.',
+      '이름 숨기기가 상태창 코드와 대사 앞 HTML을 보존해요. 전송된 메시지가 60개를 넘는 채팅의 중복 비교도 고쳤어요.',
+      '인물에서 선택을 누르면 검색한 인물을 한꺼번에 삭제할 수 있어요. 캐릭터와 현재 페르소나는 보호해요. 채팅이나 페르소나가 바뀌면 관계도의 중심 표시를 초기화해요.',
+      '상태 항목과 작품 속 등장인물을 더 구분해요. 미해결 약속과 비밀은 새로 정리한 대화에서 함께 검사하고 근거 메시지를 표시해요.',
+      '약속 탭에서 기존 기록도 재검사할 수 있어요. 검사에는 Jev 사용량이 발생해요. 최근 대화는 메인 모델이 우선하도록 안내해요.',
+    ]],
     ['2.2.1', '2026-11-29', [
       'Lua 버튼 · 설정 창이 있는 봇에서 버튼을 누르면 화면이 깜박이던 것 고침. 플러그인이 메시지를 그릴 때마다 끼어들던 처리를 뺐어요.',
       '그래서 "인물 로어북 켜기"가 내 메시지 끝에 붙이는 이름 줄이 이제 화면에 그대로 보여요 (메인 모델과 기억에서는 지금처럼 빼요). 이름 키 로어북이 없는 봇에서는 아무것도 안 붙어요. 보기 싫으면 설정에서 "인물 로어북 켜기"를 끄면 돼요.',
@@ -4436,7 +4632,6 @@ details.more.danger summary{color:var(--tx2)}
   /** 기억 탭의 약속 · 비밀 문장을 약속 탭 줄 모양으로. 이야기 정리가 같은 메시지에서 이미 잡은 건 뺀다 */
   function memThreads() {
     const caught = new Set(liveThreads().map(t => `${t.kind === 'secret' ? 's' : 'p'}:${t.mi}`));
-    const st = story.memThreads ?? {};
     const out = [];
     for (const f of facts) {
       if (f.k !== 'promise' && f.k !== 'secret') continue;
@@ -4447,7 +4642,8 @@ details.more.danger summary{color:var(--tx2)}
       if (!who && kind !== 'secret') continue;   // 약속은 누구 약속인지 모르면 안 넣는다 (기억 탭에는 그대로). 비밀은 누가 숨기는지 몰라도 넣는다
       const to = (kind === 'secret' ? f.tag?.f : f.tag?.m) ?? null;
       const key = factKey(f);
-      out.push({ src: 'mem', key, kind, self: !to && kind !== 'secret', text: unquote(f.sent), who, sure: !!who, to, mi: f.mi, ck: `${f.key}:${f.pos}`, status: st[key] ?? 'open' });
+      out.push({ src: 'mem', key, kind, self: !to && kind !== 'secret', text: unquote(f.sent), who, sure: !!who, to, mi: f.mi, ck: `${f.key}:${f.pos}`, status: memStatus(key), reason: story.memEvidence?.[key]?.reason,
+        closedMi: story.memEvidence?.[key] ? keyMi(story.memEvidence[key].key) : null });
     }
     return out;
   }
@@ -4458,14 +4654,14 @@ details.more.danger summary{color:var(--tx2)}
   function promiseHtml(t) {
     const tAttr = t.src === 'mem' ? `data-act="fthread" data-key="${escapeHtml(t.key)}"` : `data-act="thread" data-id="${t.id}"`;
     const done = t.status !== 'open', sec = isSecret(t);
-    const L = sec ? { done: '드러남', dropped: '비밀 아님', open: '다시 숨기기' } : { done: '지켜짐', dropped: '취소됨', open: '다시 열기' };
+    const L = sec ? { done: '드러남', dropped: '비밀 아님', open: '다시 숨기기' } : { done: ({cancelled:'취소됨', broken:'파기됨', ended:'종료됨'})[t.reason] || '지켜짐', dropped: '취소됨', open: '다시 열기' };
     const who = sec ? `🤫 ${escapeHtml(t.who || '누군가')} <span class="dim">(${t.to ? `${escapeHtml(t.to)} 모르게` : '모두 모르게'})</span>` : t.self ? `${escapeHtml(t.who)} <span class="dim">(혼자 다짐)</span>` : `${escapeHtml(t.who || '누군가')}${t.to ? ` → ${escapeHtml(t.to)}` : ''}`;
     const slots = t.tags?.some(g => g.r !== 'none') ? `<div class="slots">${t.tags.filter(g => g.r !== 'none').map(g => `<span class="slot r-${g.r}"><i>${ROLE_KO[g.r]}</i>${escapeHtml(g.w)}</span>`).join('')}</div>` : '';
     const text = sec ? `<span class="spoil" data-act="spoil" title="눌러서 보기 · 다시 누르면 가리기">“${escapeHtml(t.text)}”${slots}</span>` : `“${escapeHtml(t.text)}”${slots}`;
     return `<div class="promise${sec ? ' secret' : ''}">${avatar(t.who || '?', 'sm')}<div style="flex:1;min-width:0">
         <div class="who">${who}</div>
         <div class="q">${text}</div>
-        <div class="row xs dim"><button class="btn sm g" data-act="chunk" data-ck="${escapeHtml(t.ck)}">#${t.mi + 1} 원문</button>${done ? `<span class="chip ${t.status === 'done' ? (sec ? 'sec' : 'ac') : ''}">${L[t.status]}${sec && t.status === 'done' && t.closedMi != null ? ` · #${t.closedMi + 1}` : ''}</span>` : ''}</div>
+        <div class="row xs dim"><button class="btn sm g" data-act="chunk" data-ck="${escapeHtml(t.ck)}">#${t.mi + 1} 원문</button>${done ? `<span class="chip ${t.status === 'done' ? (sec ? 'sec' : 'ac') : ''}">${L[t.status]}${t.status === 'done' && t.closedMi != null ? ` · #${t.closedMi + 1}` : ''}</span>` : ''}</div>
       </div><div class="acts">${done ? `<button class="iconbtn" ${tAttr} data-to="open" aria-label="${L.open}" title="${L.open}">${icon('refresh', 18)}</button>` : `<button class="iconbtn" ${tAttr} data-to="done" aria-label="${L.done}" title="${L.done}">${icon('check', 18)}</button><button class="iconbtn" ${tAttr} data-to="dropped" aria-label="${L.dropped}" title="${L.dropped}">${icon('close', 18)}</button>`}</div></div>`;
   }
 
@@ -4640,22 +4836,25 @@ details.more.danger summary{color:var(--tx2)}
     if (!auto.length) return '';
     return `<details class="more" style="margin:-2px 0 6px 48px;padding:0;border:0"><summary class="xs dim">이름표 ${auto.length}개 자동 합침</summary>${auto.map(a => `<div class="row xs" style="gap:8px;padding:4px 0"><span>${escapeHtml(a)}</span>${story.autoAliases[a].tail ? `<span class="dim">${escapeHtml(story.autoAliases[a].tail)}</span>` : ''}<span class="sp"></span><button class="btn sm g" data-act="alias-split" data-name="${escapeHtml(p.name)}" data-a="${escapeHtml(a)}">분리</button></div>`).join('')}</details>`;
   }
-  function renderPeople() {
-    const { ppl } = graphData();
+  function filteredPeople() {
     const q = ui.peopleQ.trim();
-    const list = personList().filter(p => !p.hidden && (!q || nameForms(p).some(n => n.includes(q)))).sort((a, b) => b.count - a.count);
-    if (!ppl.length && !list.length) return `<div class="card"><div class="empty"><div class="big">🕸️</div><b>아직 인물이 없어요</b>대화가 쌓이면 인물과 관계가 여기에 그려져요.${settings.story ? '' : '<br>설정 › 이야기에서 "인물 · 관계 · 약속 기록"을 켜 주세요.'}</div></div>${statusAlerts(storageStats()).filter(a => a.act === 'story-all').map(alertHtml).join('')}`;
+    return personList().filter(p => !p.hidden && (!q || nameForms(p).some(n => n.includes(q)))).sort((a, b) => b.count - a.count);
+  }
+  function renderPeople() {
+    const { ppl } = graphData(), list = filteredPeople(), sel = ui.selectedPeople;
+    if (!ppl.length && !list.length && !ui.peopleQ) return `<div class="card"><div class="empty"><div class="big">🕸️</div><b>아직 인물이 없어요</b>대화가 쌓이면 인물과 관계가 여기에 그려져요.${settings.story ? '' : '<br>설정 › 이야기에서 "인물 · 관계 · 약속 기록"을 켜 주세요.'}</div></div>${statusAlerts(storageStats()).filter(a => a.act === 'story-all').map(alertHtml).join('')}`;
     const best = (name) => pairsOf(name).sort((a, b) => b.co - a.co)[0];
-    return `${fixCard()}<div class="peoplegrid">
+    return `${sel ? '' : fixCard()}<div class="peoplegrid">
       <section class="card graphcard">
         <div class="ch" style="flex-wrap:wrap"><h2>관계도</h2>${ui.gFocus ? `<span class="chip on">${escapeHtml(ui.gFocus)} 중심</span><button class="btn sm g" data-act="gfocus-clear">전체로</button>` : (() => { const t = graphData().total; return t > 14 ? `<button class="btn sm g" data-act="gall">${ui.gAll ? '자주 나온 14명만' : `모두 보기 (${Math.min(60, t)}명)`}</button>` : ''; })()}<span class="sp"></span><span class="meta">끌기 · 확대 · 눌러서 자세히</span></div>
         ${graphSvg() || '<div class="empty">관계가 생기면 선으로 이어져요.</div>'}
         <div class="legend"><span><i style="background:var(--warm)"></i>가까움</span><span><i style="background:var(--cold)"></i>멀어짐</span><span><i style="background:#4a5168"></i>보통</span><span>선 굵기 = 함께 나온 횟수</span><div class="gtools"><button class="iconbtn" data-act="gzoom" data-f="1.25" aria-label="확대">${icon('plus', 18)}</button><button class="iconbtn" data-act="gzoom" data-f="0.8" aria-label="축소">${icon('minus', 18)}</button><button class="iconbtn" data-act="greset" aria-label="처음 위치">${icon('refresh', 18)}</button></div></div>
       </section>
       <section class="card">
-        <div class="ch"><h2>인물 ${list.length}명</h2></div>
+        <div class="ch"><h2>인물 ${list.length}명</h2><span class="sp"></span><button class="btn sm g" data-act="people-select">${sel ? '취소' : '선택'}</button></div>
+        ${sel ? `<div class="row pickbar"><button class="btn sm g" data-act="people-all">${ui.peopleQ ? '검색 결과 전체 선택' : '전체 선택'}</button><button class="btn sm g" data-act="people-clear">전체 해제</button><button class="btn sm d" data-act="people-delete" ${sel.size ? '' : 'disabled'}>${sel.size}명 삭제</button></div><div class="xs dim">캐릭터와 나는 제외돼요. 검색을 바꿔도 선택은 유지돼요.</div>` : ''}
         <div class="search" style="margin-bottom:6px">${icon('search', 18)}<input id="pq" placeholder="이름 찾기" value="${escapeHtml(ui.peopleQ)}" autocomplete="off"></div>
-        <div class="list">${list.map(p => { const b = best(p.name); const other = b ? (b.a === p.name ? b.b : b.a) : null; return `<button class="item" data-act="person" data-name="${escapeHtml(p.name)}">${avatar(p.name)}<div class="t"><b>${pname(p.name)}${p.kind === 'char' ? ' <span class="tag">캐릭터</span>' : p.kind === 'persona' ? ' <span class="tag">나</span>' : ''}</b><span>${p.count}번 등장${other ? ` · ${escapeHtml(josa(other, '과', '와'))} ${relLabel(b)}` : ''}</span></div>${b ? `<span class="chip ${b.aff >= 2 ? 'warm' : b.aff <= -2 ? 'cold' : ''}">${affLabel(b.aff)}</span>` : ''}</button>${variantFold(p)}`; }).join('') || '<div class="empty small">찾는 이름이 없어요.</div>'}</div>
+        <div class="list">${list.map(p => { const b = best(p.name); const other = b ? (b.a === p.name ? b.b : b.a) : null; const pick = sel && p.kind === 'npc'; return `<button class="item" data-act="${pick ? 'people-pick' : 'person'}" data-name="${escapeHtml(p.name)}" ${pick ? `role="checkbox" aria-checked="${sel.has(p.name)}"` : sel ? 'disabled' : ''}>${pick ? `<span class="pickbox" aria-hidden="true">${sel.has(p.name) ? '✓' : ''}</span>` : ''}${avatar(p.name)}<div class="t"><b>${pname(p.name)}${p.kind === 'char' ? ' <span class="tag">캐릭터</span>' : p.kind === 'persona' ? ' <span class="tag">나</span>' : ''}</b><span>${p.count}번 등장${other ? ` · ${escapeHtml(josa(other, '과', '와'))} ${relLabel(b)}` : ''}</span></div>${b ? `<span class="chip ${b.aff >= 2 ? 'warm' : b.aff <= -2 ? 'cold' : ''}">${affLabel(b.aff)}</span>` : ''}</button>${sel ? '' : variantFold(p)}`; }).join('') || '<div class="empty small">찾는 이름이 없어요.</div>'}</div>
       </section></div>`;
   }
 
@@ -4664,6 +4863,11 @@ details.more.danger summary{color:var(--tx2)}
   const fitView = (xs, ys, m0 = 56) => { const x0 = Math.min(...xs) - m0, x1 = Math.max(...xs) + m0, y0 = Math.min(...ys) - m0, y1 = Math.max(...ys) + m0 + 18; const w = Math.max(360, x1 - x0), h = Math.max(300, y1 - y0); return { x: (x0 + x1) / 2 - w / 2, y: (y0 + y1) / 2 - h / 2, W: w, H: h }; };
   // ══ 약속 ══
   function renderPromises() {
+    const pending = allThreads().filter(t => t.status === 'open').length;
+    const review = `<div class="row pickbar"><button class="btn sm g" data-act="thread-review" ${!pending || ui.review || ui.reading ? 'disabled' : ''}>${ui.review || '미해결 약속·비밀 재검사'}</button><span class="xs dim">최근 대화 제외 · Jev 사용량 발생</span></div>`;
+    return review + threadLists();
+  }
+  function threadLists() {
     const kind = ui.tkind ?? 'promise', sec = kind === 'secret';
     const all = allThreads().filter(t => isSecret(t) === sec).reverse();
     const open = all.filter(t => t.status === 'open'), closed = all.filter(t => t.status !== 'open');
@@ -4895,7 +5099,7 @@ details.more.danger summary{color:var(--tx2)}
   // ══ 시트: 인물 · 기억 ══
   function renderSheet() {
     const s = ui.sheet;
-    const inner = s.type === 'person' ? personSheet(s.name) : s.type === 'chunk' ? chunkSheet(s.ck) : s.type === 'dircards' ? dirSheet() : s.type === 'memfilter' ? memFilterSheet() : s.type === 'cardform' ? cardFormSheet() : s.type === 'qcardform' ? qcardFormSheet() : '';
+    const inner = s.type === 'person' ? personSheet(s.name, s) : s.type === 'chunk' ? chunkSheet(s.ck) : s.type === 'dircards' ? dirSheet() : s.type === 'memfilter' ? memFilterSheet() : s.type === 'cardform' ? cardFormSheet() : s.type === 'qcardform' ? qcardFormSheet() : '';
     return inner;
   }
   const PH = { char: '캐릭터', user: '나', other: '다른 인물', place: '장소' };
@@ -4939,46 +5143,85 @@ details.more.danger summary{color:var(--tx2)}
     if (settings.wiki === false) return '';
     const w = personWiki(name);
     const sec = (title, help, list) => (list.length ? `<div class="xs dim" style="margin:10px 0 2px"><b>${title}</b>${help ? ` · ${help}` : ''}</div><div class="list">${list.map(f => factItem(f)).join('')}</div>` : '');
-    const scenes = w.scenes.slice(-12).reverse();
     const body = [
       sec('지금', '', w.state),
       sec('전에는', '나중에 바뀐 것', w.was),
       sec('들은 것', '다른 사람이 말해 준 것', w.heard),
       sec('모르는 것', '이 사람 모르게 하는 비밀', w.blind),
-      scenes.length ? `<div class="xs dim" style="margin:10px 0 2px"><b>겪은 장면</b> · ${w.scenes.length}개</div><div class="list">${scenes.map(s => `<button class="item" data-act="chunk" data-ck="${escapeHtml(`${s.top[0].key}:${s.top[0].pos}`)}" style="align-items:flex-start;padding:6px 0"><div class="t"><b class="xs">${escapeHtml(sceneLabel(s))}${s.people.length ? ` <span class="dim" style="font-weight:400">${escapeHtml(s.people.join(', '))}</span>` : ''}</b>${s.top.map(f => `<span class="xs">${escapeHtml(nodeLine(f, 90))}</span>`).join('')}</div></button>`).join('')}</div>` : '',
     ].join('');
     const left = wikiBacklog().length;
     return `<div class="sec">위키 <span class="dim xs" style="font-weight:400">기억에서 모은 것 · 눌러서 원문${left ? ` · 예전 기억 ${left}조각 정리 중` : ''}</span></div>${body || '<div class="small dim">아직 모인 게 없어요. 이 사람이 한 일이 기억으로 정리되면 여기에 모여요.</div>'}`;
   }
-  function personSheet(name) {
-    const p = story.people[name];
-    if (!p) return '<div class="empty">인물을 찾을 수 없어요.</div>';
-    const rels = pairsOf(name).sort((a, b) => b.co - a.co);
-    const th = liveThreads().filter(t => t.who === name || t.to === name).slice().reverse().slice(0, 6);
+  function personHistory(name) {
+    const scenes = settings.wiki === false ? [] : personWiki(name).scenes;
+    const recent = scenes.slice(-12).reverse();
     const acts = [];
     const forms = nameForms(story.people[name] ?? { name, aliases: [] });
     for (let i = facts.length - 1; i >= 0 && acts.length < 8; i--) if ([0, 1, 2].some(j => forms.some(n => facts[i].slots[j]?.includes(n)))) acts.push(facts[i]);
-    const others = personList().filter(x => x.name !== name && !x.hidden);
-    const titleWarn = isTitleName(name) ? `<div class="titlewarn"><div>「${escapeHtml(name)}」${hasBatchim(name) ? '은' : '는'} 호칭이라 누군지 확실하지 않아요. 여러 사람을 이렇게 불렀으면 <b>숨기기</b>, 한 사람이면 그 사람과 <b>합치기</b>.</div><div class="row" style="gap:6px"><button class="btn sm d" data-act="hide-person" data-name="${escapeHtml(name)}">숨기기</button>${others.length ? `<select class="sel" id="merge-in" style="flex:1;min-width:120px"><option value="">합칠 사람…</option>${others.map(o => `<option value="${escapeHtml(o.name)}">${escapeHtml(o.name)}</option>`).join('')}</select><button class="btn sm" data-act="merge" data-name="${escapeHtml(name)}">합치기</button>` : ''}</div></div>` : '';
-    return `<div class="sh">${avatar(name, 'lg')}<div class="t"><h3>${pname(name)}</h3><div class="small muted">${p.kind === 'char' ? '캐릭터 · ' : p.kind === 'persona' ? '나 · ' : ''}${p.count}번 등장${p.first != null ? ` · 처음 #${p.first + 1} · 최근 #${(p.last ?? p.first) + 1}` : ''}</div>${p.aliases.length ? `<div class="tagchips" style="margin-top:6px">${p.aliases.map(a => `<span class="tchip"><span style="padding:3px 4px 3px 10px">${escapeHtml(a)}</span><button class="x" data-act="alias-split" data-name="${escapeHtml(name)}" data-a="${escapeHtml(a)}" aria-label="${escapeHtml(a)} 떼어 내기" title="떼어 내기 (잘못 합쳤으면)">×</button></span>`).join('')}</div>` : ''}</div><button class="iconbtn" data-act="sheet-close" aria-label="닫기">${icon('close')}</button></div>
-      ${titleWarn}
-      ${(() => { const { all } = topTags(name, 0, 0); return settings.tags !== false && all.length ? `<div class="sec">태그 <span class="dim xs" style="font-weight:400">눌러서 원문 · × 로 지우기</span></div><div class="tagchips">${all.slice(0, 16).map(([w, t]) => `<span class="tchip ${t.s > 0 ? 'pos' : 'neg'}"><button data-act="chunk" data-ck="${escapeHtml(t.ck ?? '')}" title="${escapeHtml(t.q ?? '')}">${t.s > 0 ? '💚' : '💔'} ${escapeHtml(w)} <b>${Math.abs(t.s)}</b></button><button class="x" data-act="tag-del" data-name="${escapeHtml(name)}" data-w="${escapeHtml(w)}" aria-label="지우기">×</button></span>`).join('')}</div>` : ''; })()}
-      ${wikiSection(name)}
-      <div class="sec">관계</div>
+    const cards = scenes.length ? `<div class="xs dim" style="margin:10px 0 2px"><b>겪은 장면</b> · ${scenes.length}개</div><div class="list">${recent.map(s => `<button class="item" data-act="chunk" data-ck="${escapeHtml(`${s.top[0].key}:${s.top[0].pos}`)}" style="align-items:flex-start;padding:6px 0"><div class="t"><b class="xs">${escapeHtml(sceneLabel(s))}${s.people.length ? ` <span class="dim" style="font-weight:400">${escapeHtml(s.people.join(', '))}</span>` : ''}</b>${s.top.map(f => `<span class="xs">${escapeHtml(nodeLine(f, 90))}</span>`).join('')}</div></button>`).join('')}</div>` : '';
+    return `${cards}
+      ${acts.length ? `<div class="sec">한 일 · 겪은 일</div><div class="list">${acts.map(f => factItem(f)).join('')}</div>` : ''}`.trim() || '<div class="empty small">아직 기록된 행적이 없어요.</div>';
+  }
+  function personTags(name) {
+    return (() => { const { all } = topTags(name, 0, 0); return settings.tags !== false && all.length ? `<div class="sec">태그 <span class="dim xs" style="font-weight:400">눌러서 원문 · × 로 지우기</span></div><div class="tagchips">${all.slice(0, 16).map(([w, t]) => `<span class="tchip ${t.s > 0 ? 'pos' : 'neg'}"><button data-act="chunk" data-ck="${escapeHtml(t.ck ?? '')}" title="${escapeHtml(t.q ?? '')}">${t.s > 0 ? '💚' : '💔'} ${escapeHtml(w)} <b>${Math.abs(t.s)}</b></button><button class="x" data-act="tag-del" data-name="${escapeHtml(name)}" data-w="${escapeHtml(w)}" aria-label="지우기">×</button></span>`).join('')}</div>` : ''; })();
+  }
+  function personRelations(name) {
+    const rels = pairsOf(name).sort((a, b) => b.co - a.co);
+    return `<div class="sec">관계 · ${rels.length}명</div>
       ${rels.length ? rels.map(r => { const o = r.a === name ? r.b : r.a; const w = Math.abs(r.aff) * 5; return `<div class="relrow">${avatar(o, 'sm')}<div style="flex:1;min-width:0"><div class="row" style="justify-content:space-between"><b class="small">${pname(o)}</b><select class="sel" style="width:auto;min-height:32px;padding:2px 8px;font-size:12.5px" data-act="reltype" data-a="${escapeHtml(r.a)}" data-b="${escapeHtml(r.b)}"><option value="">${r.co}번 함께</option>${REL_GROUPS.map(([g, ks]) => `<optgroup label="${g}">${ks.map(k => `<option value="${k}"${r.type === k ? ' selected' : ''}>${REL_TYPES[k]}</option>`).join('')}</optgroup>`).join('')}</select><button class="btn sm g" style="margin-left:6px" data-act="relmerge" data-from="${escapeHtml(o)}" data-into="${escapeHtml(name)}" title="같은 사람이면 합치기">합치기</button></div>
           ${relDir(r.type) ? `<div class="mbar" style="margin-top:6px"><span class="lb2">누가 ${relDir(r.type)[0]}?</span>${[r.a, r.b].map(n => `<button class="chip${r.who === n ? ' on' : ''}" data-act="relwho" data-a="${escapeHtml(r.a)}" data-b="${escapeHtml(r.b)}" data-who="${escapeHtml(n)}">${pname(n)}</button>`).join('')}</div>` : ''}
           <div class="row" style="gap:6px;margin-top:6px"><button class="iconbtn" style="width:32px;height:32px" data-act="aff" data-a="${escapeHtml(r.a)}" data-b="${escapeHtml(r.b)}" data-d="-1" aria-label="더 멀게">${icon('minus', 16)}</button><span class="affbar"><i style="${r.aff >= 0 ? `left:50%;width:${w}%;background:var(--warm)` : `right:50%;width:${w}%;background:var(--cold)`}"></i></span><button class="iconbtn" style="width:32px;height:32px" data-act="aff" data-a="${escapeHtml(r.a)}" data-b="${escapeHtml(r.b)}" data-d="1" aria-label="더 가깝게">${icon('plus', 16)}</button><span class="xs ${r.aff >= 2 ? 'warnc' : 'dim'}" style="min-width:56px;text-align:right">${affLabel(r.aff)} ${r.aff > 0 ? '+' : ''}${r.aff}</span></div>
           ${settings.intim || r.intim?.n ? `<div class="row" style="gap:6px;margin-top:6px"><span class="xs dim">관계 횟수</span><button class="iconbtn" style="width:28px;height:28px" data-act="intim" data-a="${escapeHtml(r.a)}" data-b="${escapeHtml(r.b)}" data-d="-1" aria-label="관계 횟수 −1">${icon('minus', 14)}</button><b class="small" style="min-width:18px;text-align:center">${r.intim?.n ?? 0}</b><button class="iconbtn" style="width:28px;height:28px" data-act="intim" data-a="${escapeHtml(r.a)}" data-b="${escapeHtml(r.b)}" data-d="1" aria-label="관계 횟수 +1">${icon('plus', 14)}</button>${r.intim?.firstCk ? `<button class="btn sm g" data-act="chunk" data-ck="${escapeHtml(r.intim.firstCk)}">처음 #${r.intim.first + 1}</button>` : ''}${r.intim?.lastCk && r.intim.n > 1 ? `<button class="btn sm g" data-act="chunk" data-ck="${escapeHtml(r.intim.lastCk)}">최근 #${r.intim.last + 1}</button>` : ''}</div>` : ''}
-          ${r.events.length ? `<div class="xs dim" style="margin-top:4px">${r.events.slice(-4).reverse().map(ev => `<button class="btn sm g" data-act="chunk" data-ck="${escapeHtml(ev.ck)}">${ev.d > 0 ? '💗' : '💧'} #${ev.mi + 1}</button>`).join('')}</div>` : ''}${meetFold(name, o)}</div></div>`; }).join('') : '<div class="small dim">아직 함께 나온 인물이 없어요.</div>'}
-      ${th.length ? `<div class="sec">약속 · 비밀</div><div class="col">${th.map(promiseHtml).join('')}</div>` : ''}
-      ${acts.length ? `<div class="sec">한 일 · 겪은 일</div><div class="list">${acts.map(f => factItem(f)).join('')}</div>` : ''}
-      <div class="sec">고치기</div>
-      <div class="col">
-        <div class="row"><input class="inp" id="alias-in" placeholder="다른 이름(별명) 추가" style="flex:1;min-width:140px"><button class="btn" data-act="alias" data-name="${escapeHtml(name)}">추가</button></div>
-        ${others.length && !titleWarn ? `<div class="row"><select class="sel" id="merge-in" style="flex:1;min-width:140px"><option value="">같은 인물로 합치기…</option>${others.map(o => `<option value="${escapeHtml(o.name)}">${escapeHtml(o.name)}</option>`).join('')}</select><button class="btn" data-act="merge" data-name="${escapeHtml(name)}">합치기</button></div>` : ''}
-        <button class="btn" data-act="gfocus" data-name="${escapeHtml(name)}">관계도에서 이 사람 중심으로 보기</button>
-        ${titleWarn ? '' : `<button class="btn d" data-act="hide-person" data-name="${escapeHtml(name)}">숨기기 (인물이 아니에요)</button>`}
-      </div>`;
+          ${r.events.length ? `<div class="xs dim" style="margin-top:4px">${r.events.slice(-4).reverse().map(ev => `<button class="btn sm g" data-act="chunk" data-ck="${escapeHtml(ev.ck)}">${ev.d > 0 ? '💗' : '💧'} #${ev.mi + 1}</button>`).join('')}</div>` : ''}${meetFold(name, o)}</div></div>`; }).join('') : '<div class="small dim">아직 함께 나온 인물이 없어요.</div>'}`;
+  }
+  function personThreads(name, kind) {
+    const names = new Set(nameForms(story.people[name]));
+    const all = allThreads().filter(t => names.has(t.who) || names.has(t.to)).reverse();
+    const sec = kind === 'secret';
+    const group = all.filter(t => isSecret(t) === sec);
+    const count = all.filter(isSecret).length;
+    const section = (label, list) => list.length ? `<div class="sec">${label} · ${list.length}</div><div class="col">${list.map(promiseHtml).join('')}</div>` : '';
+    return `<div class="row person-kinds">
+      <button class="chip${sec ? '' : ' on'}" aria-pressed="${!sec}" data-act="person-kind" data-v="promise">약속 ${all.length-count}</button>
+      <button class="chip${sec ? ' on' : ''}" aria-pressed="${sec}" data-act="person-kind" data-v="secret">비밀 ${count}</button>
+      </div>${sec && count ? '<div class="xs muted">비밀을 눌러 내용을 확인할 수 있어요.</div>' : ''}
+      ${section(sec ? '숨기는 중' : '진행 중', group.filter(t => t.status === 'open'))}
+      ${section(sec ? '드러남 · 끝' : '끝남', group.filter(t => t.status !== 'open'))}
+      ${group.length ? '' : `<div class="empty small">${sec ? '기록된 비밀이' : '기록된 약속이'} 없어요.</div>`}`;
+  }
+  function mergeOptions(name, query = '') {
+    const q = query.trim().toLowerCase();
+    const people = personList().filter(p => !p.hidden && p.name !== name && nameForms(p).some(n => n.toLowerCase().includes(q)))
+      .sort((a,b) => b.count - a.count);
+    return people.map(p => `<button class="item" data-act="merge" data-name="${escapeHtml(name)}" data-into="${escapeHtml(p.name)}">${avatar(p.name,'sm')}<span class="t"><b>${pname(p.name)}</b>${p.aliases.length ? `<span>${escapeHtml(p.aliases.join(', '))}</span>` : ''}</span><span class="xs muted">합치기</span></button>`).join('') || '<div class="empty small">합칠 인물이 없어요.</div>';
+  }
+  function personSheet(name, state = {}) {
+    const p = story.people[name];
+    if (!p) return '<div class="empty">인물을 찾을 수 없어요.</div>';
+    const tabs = [['relations','관계'], ...(settings.wiki === false ? [] : [['wiki','위키']]), ['history','행적'], ['threads','약속·비밀']];
+    const tab = tabs.some(([id]) => id === state.tab) ? state.tab : 'relations';
+    const titleWarn = p.kind === 'npc' && isTitleName(name);
+    const tool = state.tool;
+    const active = id => `aria-expanded="${tool === id}" data-act="person-tool" data-v="${id}"`;
+    const panel = tab === 'history' ? personHistory(name) : tab === 'threads' ? personThreads(name,state.kind)
+      : tab === 'wiki' ? personTags(name) + wikiSection(name) : personRelations(name) + (settings.wiki === false ? personTags(name) : '');
+    return `<div class="sh">${avatar(name, 'lg')}<div class="t"><h3>${pname(name)}</h3><div class="small muted">${p.kind === 'char' ? '캐릭터 · ' : p.kind === 'persona' ? '나 · ' : ''}${p.count}번 등장${p.first != null ? ` · 처음 #${p.first + 1} · 최근 #${(p.last ?? p.first) + 1}` : ''}</div></div><button class="iconbtn" data-act="sheet-close" aria-label="닫기">${icon('close')}</button></div>
+      <div class="person-nav">
+        <div class="person-actions">
+          <button class="btn sm" data-act="gfocus" data-name="${escapeHtml(name)}" title="관계도에서 이 사람 중심으로 보기">${icon('node',15)}관계도 중심</button>
+          <button class="btn sm" ${active('merge')}>합치기</button>
+          <button class="btn sm" ${active('alias')}>별명</button>
+          ${p.kind === 'npc' ? `<button class="btn sm d" data-act="hide-person" data-name="${escapeHtml(name)}">숨기기</button>` : ''}
+        </div>
+        <div class="person-tabs" role="group" aria-label="인물 상세">${tabs.map(([id,label]) => `<button data-act="person-tab" data-v="${id}" aria-pressed="${id === tab}">${label}</button>`).join('')}</div>
+      </div>
+      ${tool === 'merge' ? `<section class="person-editor">
+        <input class="inp" type="search" id="merge-in" placeholder="합칠 인물의 이름 또는 별명 검색" aria-label="합칠 인물 검색" autocomplete="off">
+        <div id="merge-options">${mergeOptions(name)}</div></section>` : ''}
+      ${tool === 'alias' ? `<div class="row person-editor"><input class="inp" id="alias-in" aria-label="별명" placeholder="다른 이름(별명) 추가" autocomplete="off"><button class="btn" data-act="alias" data-name="${escapeHtml(name)}">추가</button></div>` : ''}
+      ${p.aliases.length ? `<div class="tagchips" style="margin-top:6px">${p.aliases.map(a => `<span class="tchip"><span style="padding:3px 4px 3px 10px">${escapeHtml(a)}</span><button class="x" data-act="alias-split" data-name="${escapeHtml(name)}" data-a="${escapeHtml(a)}" aria-label="${escapeHtml(a)} 떼어 내기" title="떼어 내기 (잘못 합쳤으면)">×</button></span>`).join('')}</div>` : ''}
+      ${titleWarn && tab === 'relations' ? `<div class="titlewarn">「${escapeHtml(name)}」은 호칭일 수 있어요. 한 사람이면 합치기, 여러 사람이면 숨기기를 이용하세요.</div>` : ''}
+      <div class="person-panel" data-panel="${tab}">${panel}</div>`;
   }
   function chunkSheet(ck) {
     const c = chunkByCk(ck);
@@ -5095,7 +5338,7 @@ details.more.danger summary{color:var(--tx2)}
       </section>
       <section class="card"><div class="ch"><h2>이야기</h2><span class="sp"></span><span class="meta">뒤에서 정리 · 보내기는 안 느려져요</span></div>
         <div class="field inline"><div><label>인물 태그 (💚 긍정 · 💔 부정)</label><div class="help">인물마다 좋아하는 것 · 싫어하는 것 · 좋은/나쁜 경험을 점수로 쌓고, 그 인물이 장면에 있을 때 짧게 넣어요. 이야기 정리에 질문 몇 개만 더해요.</div></div>${sw('tags', d.tags !== false)}</div>
-        <div class="field inline"><div><label>인물 · 관계 · 약속 기록</label><div class="help">누가 나오는지, 누구와 가까워졌는지, 어떤 약속이 남았는지 정리해요. 메시지 몇 개마다 Jev 1~2번.</div></div>${sw('story', d.story)}</div>
+        <div class="field inline"><div><label>인물 · 관계 · 약속 기록</label><div class="help">누가 나오는지, 누구와 가까워졌는지, 어떤 약속이 남았는지 정리해요. 전송 범위 밖의 새 대화에서 미해결 약속과 비밀을 검사해요. 항목이 많으면 Jev 사용량이 늘어요.</div></div>${sw('story', d.story)}</div>
         <div class="field inline"><div><label>관계 횟수 (성인)</label><div class="help">두 사람이 실제로 관계를 가진 횟수를 세요. 회상 · 꿈 · 계획 · 농담은 안 세고, 같은 장면은 한 번만. 인물 페이지에서 고칠 수 있고, 둘이 같이 나올 때만 짧게 넣어요. 이야기 정리에 질문 하나만 더해요.</div></div>${sw('intim', d.intim)}</div>
         <div class="field inline"><div><label>감독 힌트</label><div class="help">답장마다 템포 · 분위기 · 꺼낼 약속을 짧게 귀띔해요. 회상과 같은 Jev 호출이라 호출 수는 안 늘어요. 이야기를 내가 이끌고 싶으면 꺼 두세요.</div></div>${sw('director', d.director)}</div>
         ${d.director ? `<div class="subbox">
@@ -5307,6 +5550,9 @@ details.more.danger summary{color:var(--tx2)}
     globalThis.addEventListener?.('resize', () => { const w = wide(); if (w !== lastWide) { lastWide = w; if (ui.view === 'people') softRender(); } });
     document.body.addEventListener('toggle', (e) => { const k = e.target?.dataset?.keep; if (k) ui.keepOpen.set(k, e.target.open); }, true);
     document.body.addEventListener('input', (e) => {
+      if (e.target.id === 'merge-in' && ui.sheet?.type === 'person') {
+        setHtml(document.getElementById('merge-options'), mergeOptions(ui.sheet.name, e.target.value)); return;
+      }
       if (e.target.id === 'nn') { const v = document.getElementById('nn-v'); if (v) v.textContent = e.target.value; return; }
       if (e.target.id === 'cq') { ui.cards.q = e.target.value; clearTimeout(ui.cqTimer); ui.cqTimer = setTimeout(() => { const pos = e.target.selectionStart; render(); const el = document.getElementById('cq'); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }, 200); return; }
       if (e.target.id === 'pq') { ui.peopleQ = e.target.value; clearTimeout(ui.pqTimer); ui.pqTimer = setTimeout(() => { const pos = e.target.selectionStart; render(); const el = document.getElementById('pq'); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }, 200); return; }
@@ -5395,13 +5641,60 @@ details.more.danger summary{color:var(--tx2)}
       case 'go': await leaveSettings(); ui.view = el.dataset.view; ui.sheet = null; render(); document.getElementById('sc')?.scrollTo?.(0, 0); return;
       case 'go-settings': ui.view = 'settings'; render(); return;
       case 'sheet-bg': case 'sheet-close': ui.sheet = null; render(); return;
+      case 'people-select': ui.selectedPeople = ui.selectedPeople ? null : new Set(); render(); return;
+      case 'people-pick': {
+        const name = el.dataset.name, picked = ui.selectedPeople;
+        if (!picked || story.people[name]?.kind !== 'npc') return;
+        if (picked.has(name)) picked.delete(name); else picked.add(name);
+        render(); return;
+      }
+      case 'people-all':
+        for (const p of filteredPeople()) if (p.kind === 'npc') ui.selectedPeople?.add(p.name);
+        render(); return;
+      case 'people-clear': ui.selectedPeople?.clear(); render(); return;
+      case 'people-delete': {
+        const owner = story, picked = ui.selectedPeople;
+        const names = [...(picked ?? [])].filter(n => story.people[n]?.kind === 'npc');
+        if (!names.length || !await confirmDialog(`${names.length}명을 삭제할까요?\n${names.slice(0,6).join(', ')}${names.length > 6 ? ' 외 ' + (names.length-6) + '명' : ''}\n\n이들의 관계와 인물 태그를 지우고 이름과 별명의 자동 등록을 막아요. 채팅 원문과 기억은 유지해요.`, '삭제', true)) return;
+        if (story !== owner || picked !== ui.selectedPeople) return;
+        for (const name of names) hidePerson(name);
+        ui.selectedPeople = null; ui.layout = null;
+        render(); await flushStory(); toast(`${names.length}명을 삭제했어요.`); return;
+      }
+      case 'thread-review': {
+        if (ui.review || storyAll) { toast('이미 정리 중이에요.'); return; }
+        const owner = story;
+        if (!await confirmDialog(`미해결 약속·비밀 ${openCount(false)+openCount(true)}개를 다시 검사할까요?\n최근 대화 범위 밖의 기록만 Jev로 확인해요. 긴 채팅은 시간과 사용량이 늘어날 수 있어요. 기존 기억은 다시 만들지 않아요.`, '재검사') || owner !== story) return;
+        try {
+          ui.review = '검사 준비 중…'; render();
+          const n = await recheckThreads((d,total) => { ui.review = `검사 중 ${d} / ${total}`; softRender(); });
+          if (owner === story) toast(`${n}건을 끝난 항목으로 옮겼어요.`);
+        } catch (error) { toast(String(error?.message ?? error)); }
+        finally { ui.review = ''; softRender(); }
+        return;
+      }
+      case 'person-tool': case 'person-tab': case 'person-kind': {
+        const state = ui.sheet;
+        if (state?.type !== 'person') return;
+        const v = el.dataset.v;
+        if (act === 'person-tool') state.tool = state.tool === v ? null : v;
+        else {
+          state.tool = null;
+          if (act === 'person-tab') state.tab = v; else state.kind = v;
+        }
+        renderSheetHost();
+        document.querySelector('#ja-sheet .sheet')?.scrollTo(0,0);
+        if (state.tool) document.getElementById(state.tool + '-in')?.focus({preventScroll:true});
+        else document.querySelector(`#ja-sheet [data-act="${act}"][data-v="${v}"]`)?.focus({preventScroll:true});
+        return;
+      }
       case 'person': ui.sheet = { type: 'person', name: el.dataset.name }; render(); return;
       case 'gall': ui.gAll = !ui.gAll; ui.gFocus = null; ui.layout = null; ui.graph = { x: 0, y: 0, k: 1 }; render(); return;
-      case 'gfocus': ui.gFocus = el.dataset.name; ui.gAll = false; ui.layout = null; ui.graph = { x: 0, y: 0, k: 1 }; ui.sheet = null; ui.view = 'people'; render(); return;
+      case 'gfocus': ui.gFocus = el.dataset.name; ui.gAll = false; ui.layout = null; ui.graph = { x: 0, y: 0, k: 1 }; ui.sheet = null; ui.view = 'people'; render(); document.querySelector('.graphcard')?.scrollIntoView({block:'start'}); return;
       case 'gfocus-clear': ui.gFocus = null; ui.layout = null; ui.graph = { x: 0, y: 0, k: 1 }; render(); return;
       case 'chunk': ui.sheet = { type: 'chunk', ck: el.dataset.ck }; render(); return;
       case 'pin': { const on = togglePin(el.dataset.ck); toast(on ? '고정했어요. 매번 답장에 넣어요.' : '고정을 풀었어요.'); render(); return; }
-      case 'thread': { const t = story.threads.find(x => x.id === Number(el.dataset.id)); if (t) { t.status = el.dataset.to; saveStory(); toast(isSecret(t) ? (t.status === 'open' ? '다시 숨긴 비밀로 옮겼어요' : t.status === 'done' ? '드러난 비밀로 옮겼어요' : '비밀 목록에서 뺐어요') : t.status === 'open' ? '다시 열었어요' : t.status === 'done' ? '지켜진 약속으로 옮겼어요' : '취소된 약속으로 옮겼어요'); } render(); return; }
+      case 'thread': { const t = story.threads.find(x => x.id === Number(el.dataset.id)); if (t) { t.status = el.dataset.to; delete t.closedKey; delete t.closedMi; delete t.reason; delete t.reopenKey; saveStory(); toast(isSecret(t) ? (t.status === 'open' ? '다시 숨긴 비밀로 옮겼어요' : t.status === 'done' ? '드러난 비밀로 옮겼어요' : '비밀 목록에서 뺐어요') : t.status === 'open' ? '다시 열었어요' : t.status === 'done' ? '지켜진 약속으로 옮겼어요' : '취소된 약속으로 옮겼어요'); } render(); return; }
       case 'ttab': ui.threads = el.dataset.v; render(); return;
       case 'tkind': ui.tkind = el.dataset.v; ui.threads = 'open'; render(); return;
       case 'spoil': el.classList.toggle('show'); return;
@@ -5554,7 +5847,7 @@ details.more.danger summary{color:var(--tx2)}
       case 'tag-del': { const m = story.tags?.[el.dataset.name]; if (m) { delete m[el.dataset.w]; saveStory(); render(); toast(`태그 "${el.dataset.w}"를 지웠어요.`); } return; }
       case 'relmerge': { const { from, into } = el.dataset; if (await confirmDialog(`${josa(from, '을', '를')} ${josa(into, '과', '와')} 같은 사람으로 합칠까요?\n${josa(from, '은', '는')} ${into}의 다른 이름이 되고, 관계 · 횟수도 합쳐져요.`, '합치기')) { mergePeople(from, into); ui.sheet = { type: 'person', name: into }; ui.layout = null; render(); toast(`${josa(from, '을', '를')} 합쳤어요.`); } return; }
       case 'pstep': { const inp = document.getElementById('jev-par'); if (inp) { inp.value = String(Math.max(1, (Number(inp.value) || 2) + Number(el.dataset.d))); scheduleSettingsSave(400); if (ui.onboard) ui.onboard.d = readForm(ui.onboard.d); } return; }
-      case 'fthread': { const m = (story.memThreads ??= {}); if (el.dataset.to === 'open') delete m[el.dataset.key]; else m[el.dataset.key] = el.dataset.to; saveStory(); const sec = ui.tkind === 'secret'; toast(sec ? (el.dataset.to === 'open' ? '다시 숨긴 비밀로 옮겼어요' : el.dataset.to === 'done' ? '드러난 비밀로 옮겼어요' : '비밀 목록에서 뺐어요') : (el.dataset.to === 'open' ? '다시 열었어요' : el.dataset.to === 'done' ? '지켜진 약속으로 옮겼어요' : '취소된 약속으로 옮겼어요')); render(); return; }
+      case 'fthread': { if (story.memEvidence) delete story.memEvidence[el.dataset.key]; const m = (story.memThreads ??= {}); if (el.dataset.to === 'open') delete m[el.dataset.key]; else m[el.dataset.key] = el.dataset.to; saveStory(); const sec = (ui.sheet?.type === 'person' ? ui.sheet.kind : ui.tkind) === 'secret'; toast(sec ? (el.dataset.to === 'open' ? '다시 숨긴 비밀로 옮겼어요' : el.dataset.to === 'done' ? '드러난 비밀로 옮겼어요' : '비밀 목록에서 뺐어요') : (el.dataset.to === 'open' ? '다시 열었어요' : el.dataset.to === 'done' ? '지켜진 약속으로 옮겼어요' : '취소된 약속으로 옮겼어요')); render(); return; }
       case 'relwho': { const p = pairOf(el.dataset.a, el.dataset.b); if (p) { p.who = el.dataset.who; p.lock = true; saveStory(); render(); } return; }
       case 'fix-merge': { const into = el.dataset.into || document.getElementById(el.dataset.sel)?.value; if (!into) { toast('합칠 사람을 고르세요'); return; } mergePeople(el.dataset.from, into); ui.layout = null; render(); toast(`${josa(el.dataset.from, '을', '를')} ${into}${hasBatchim(into) ? '과' : '와'} 합쳤어요.`); return; }
       case 'fix-no': markNotSame(el.dataset.a, el.dataset.b); render(); return;
@@ -5568,8 +5861,8 @@ details.more.danger summary{color:var(--tx2)}
       case 'search': await doSearch(); return;
       case 'intim': { const p = pairOf(el.dataset.a, el.dataset.b); if (p) { const r = p.intim ??= { n: 0, first: null, last: null, firstCk: null, lastCk: null, day: null }; r.n = Math.max(0, r.n + Number(el.dataset.d)); saveStory(); } render(); return; }
       case 'aff': { const p = pairOf(el.dataset.a, el.dataset.b); if (p) { p.aff = Math.max(-10, Math.min(10, p.aff + Number(el.dataset.d))); saveStory(); } render(); return; }
-      case 'alias': { const v = document.getElementById('alias-in')?.value?.trim(); const p = story.people[el.dataset.name]; if (v && p && !p.aliases.includes(v)) { p.aliases.push(v); (story.manualAliases ??= []).push(`${p.name}|${v}`); saveStory(); toast(`"${v}"도 ${josa(p.name, '으로', '로')} 볼게요`); } render(); return; }
-      case 'merge': { const into = document.getElementById('merge-in')?.value; if (!into) { toast('합칠 인물을 고르세요'); return; } if (await confirmDialog(`${josa(el.dataset.name, '을', '를')} ${josa(into, '과', '와')} 같은 인물로 합칠까요?\n${josa(el.dataset.name, '은', '는')} ${into}의 다른 이름이 돼요.`, '합치기')) { mergePeople(el.dataset.name, into); ui.sheet = { type: 'person', name: into }; ui.layout = null; render(); } return; }
+      case 'alias': { const v = document.getElementById('alias-in')?.value?.trim(); if (!v) return; if (v === el.dataset.name) { toast('이미 쓰는 이름이에요.'); return; } const p = story.people[el.dataset.name]; if (v && p && !p.aliases.includes(v)) { p.aliases.push(v); (story.manualAliases ??= []).push(`${p.name}|${v}`); saveStory(); toast(`"${v}"도 ${josa(p.name, '으로', '로')} 볼게요`); } render(); return; }
+      case 'merge': { const into = el.dataset.into; if (!into) { toast('합칠 인물을 고르세요'); return; } if (await confirmDialog(`${josa(el.dataset.name, '을', '를')} ${josa(into, '과', '와')} 같은 인물로 합칠까요?\n${josa(el.dataset.name, '은', '는')} ${into}의 다른 이름이 돼요.`, '합치기')) { mergePeople(el.dataset.name, into); ui.sheet = { type: 'person', name: into }; ui.layout = null; render(); } return; }
       case 'hide-person': if (await confirmDialog(`${josa(el.dataset.name, '을', '를')} 인물 목록에서 뺄까요?\n다시 인물로 잡지 않아요.`, '빼기', true)) { hidePerson(el.dataset.name); ui.sheet = null; ui.layout = null; render(); } return;
       case 'gzoom': { const f = Number(el.dataset.f); const g = (ui[el.dataset.g || 'graph'] ??= { x: 0, y: 0, k: 1 }); const k2 = Math.max(0.4, Math.min(3, g.k * f)); const { W, H } = graphBox(); g.x = W / 2 - ((W / 2 - g.x) * k2) / g.k; g.y = H / 2 - ((H / 2 - g.y) * k2) / g.k; g.k = k2; document.querySelector('[data-pan]')?.setAttribute('transform', `translate(${g.x} ${g.y}) scale(${g.k})`); return; }
       case 'greset': if (el.dataset.g === 'ngraph') { ui.ngraph = { x: 0, y: 0, k: 1 }; ui.nlayout = null; } else { ui.graph = { x: 0, y: 0, k: 1 }; ui.layout = null; } render(); return;
@@ -5732,7 +6025,7 @@ details.more.danger summary{color:var(--tx2)}
         ui.progress = '이야기 정리 준비 중…'; ui.progressPct = 5;
         render();
         try {
-          const n = await analyzeAll((done, all, what) => { ui.progress = `${what === '마디' ? '기억 마디' : what === '최신 정보' ? '최신 정보 판정' : '이야기 정리'} 중… ${done}/${all}`; ui.progressPct = Math.round(done / all * 100); softRender(); });
+          const n = await analyzeAll((done, all, what) => { ui.progress = `${what || '이야기 정리'} 중… ${done}/${all}`; ui.progressPct = Math.round(done / all * 100); softRender(); });
           ui.progress = '';
           ui.layout = null;
           render();
@@ -6024,7 +6317,7 @@ details.more.danger summary{color:var(--tx2)}
       beforeRequestHandler, afterRequestHandler, indexAll, analyzeAll, ensureChat, refreshChat, flushVectors, flushStory, flushCards, saveSettings,
       chunkText, overlapStart, chatEntries, toSigns, packSigns, unpackSigns, storageStats, recall, parseStatus, storyClock, clockLabel, peopleIn, mergePeople, hidePerson, togglePin, chunkByCk, searchMemory, searchFacts,
       renderNow, renderPeople, renderPromises, renderMemory, tagCandidates, tagNouns, addTag, topTags, backupToLore, readLoreBackup, applyBackup, currentChatObj, backupData, renderSettings, renderOnboard, graphSvg, personSheet, chunkSheet, presetOf,
-      getSettings: () => settings, getStory: () => story, allDirCards, dirEligible, dirSheet, directorBox, DIR_PACKS, QCARD_PACKS, DIR_ASK, allQCards, qcQuestions, qcFrom, renderCards, renderQCards, presentCast, syncNameLineModule, NL_MODULE, NL_HIDE, NL_SCENE, getTimeline: () => timeline, getChunks: () => chunks, getCards: () => cardStore, getFacts: () => facts, graphData, busyIcon, getBusy: () => ({ ...busyN, shown: busyShown }), getMemStore: () => memStore, tagMessages, memBacklog, factBacklog, searchFacts, flushMem, clearMem, factItem, getLastRecall: () => lastRecall, getLastRescue: () => lastRescue, previewRecall, previewTail, withSpeaker, speakerOf, liveThreads, supersedeAll, supersedeFor, supBacklog, loreHits, loreInputHandler, loreDisplayHandler, stripLoreMark, splitAlias, itemRecords, cardOf, personCards, readReqExtra, linesOf, callJev, fitChoices, shrinkState, memParts, anchorDates, memLine, pickCast, memThreads, variantOf, addPerson, meetingsOf, meetFold, debugLog: () => debugLog, ui,
+      getSettings: () => settings, getStory: () => story, onClick, recheckThreads, reviewThreads, allThreads, syncWindow, speakersIn, allDirCards, dirEligible, dirSheet, directorBox, DIR_PACKS, QCARD_PACKS, DIR_ASK, allQCards, qcQuestions, qcFrom, renderCards, renderQCards, presentCast, syncNameLineModule, NL_MODULE, NL_HIDE, NL_SCENE, getTimeline: () => timeline, getChunks: () => chunks, getCards: () => cardStore, getFacts: () => facts, graphData, busyIcon, getBusy: () => ({ ...busyN, shown: busyShown }), getMemStore: () => memStore, tagMessages, memBacklog, factBacklog, searchFacts, flushMem, clearMem, factItem, getLastRecall: () => lastRecall, getLastRescue: () => lastRescue, previewRecall, previewTail, withSpeaker, speakerOf, liveThreads, supersedeAll, supersedeFor, supBacklog, loreHits, loreInputHandler, loreDisplayHandler, stripLoreMark, splitAlias, itemRecords, cardOf, personCards, readReqExtra, linesOf, callJev, fitChoices, shrinkState, memParts, anchorDates, memLine, pickCast, memThreads, variantOf, addPerson, meetingsOf, meetFold, debugLog: () => debugLog, ui,
       personWiki, wikiLines, scenesAll, sceneNodeText, nodeLine, wikiBacklog, tagExtras, wikiSection, MEM_VERBS,
       waitJob: async () => { await (job ?? Promise.resolve()); await (storyJob ?? Promise.resolve()); },
     };
