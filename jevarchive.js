@@ -1,7 +1,7 @@
 //@name jevarchive
-//@display-name 🏛️JevArchive 2.3.0
+//@display-name 🏛️JevArchive 2.3.1
 //@api 3.0
-//@version 2.3.0
+//@version 2.3.1
 //@update-url https://raw.githubusercontent.com/happydesk213124/JevArchive2/main/jevarchive.js
 //@arg jev_api_key string (선택) Jev API 키. JevArchive 화면의 설정에서 넣어도 됩니다.
 
@@ -94,7 +94,7 @@
     dirCards: true, dirAuto: true, dirFreq: 'normal', dirPacks: ['basic', 'romance', 'daily', 'mystery', 'fantasy', 'horror', 'custom'], dirOff: [], dirCustom: [], dirUserPacks: [],
     qCards: true, qFreq: 'normal', qPacks: ['basic', 'romance', 'daily', 'mystery', 'fantasy', 'horror', 'custom'], qOff: [], qCustom: [],
     nlModule: false, nlHide: false, nlScene: false, wiki: true, wikiInject: false, keep: false, hop: true, memCands: 60, semKeep: false, wide: false,
-    injectMode: 'last_user', note: DEFAULT_NOTE, showButton: true,
+    injectMode: 'system', note: DEFAULT_NOTE, showButton: true,
   };
 
   const stats = { jevCalls: 0, embedCalls: 0, lastError: '', lastErrorAt: 0 };
@@ -243,7 +243,7 @@
       memCands: clampNum(s.memCands, 60, 20, 200),
       semKeep: s.semKeep === true,
       wide: s.wide === true,
-      injectMode: s.injectMode === 'system' ? 'system' : 'last_user',
+      injectMode: s.injectMode === 'last_user' ? 'last_user' : 'system',
       note: typeof s.note === 'string' ? s.note.trim() : DEFAULT_NOTE,
       showButton: s.showButton !== false,
     };
@@ -4361,6 +4361,10 @@ details.more.danger summary{color:var(--tx2)}
   const TAB_OF = { news: 'settings', qcards: 'cards' };
   // 업데이트 내역 (새 버전이 위)
   const CHANGELOG = [
+    ['2.3.1', '2026-12-27', [
+      '처음 설치하면 기억을 최신 입력 바로 앞에 별도 시스템 메시지로 넣어요. Jevcache가 유저 입력을 구분하기 쉽게 원문을 그대로 둬요.',
+      '저장된 넣는 위치는 유지해요. 설정 › 넣는 방식 › 넣는 위치에서 유저 메시지 방식으로도 바꿀 수 있어요.',
+    ]],
     ['2.3.0', '2026-12-26', [
       '인물 상세는 관계부터 열려요. 위키, 행적, 약속·비밀을 탭으로 나누고 관계도 중심, 합치기, 별명, 숨기기를 위에 고정했어요.',
       '이름 숨기기가 상태창 코드와 대사 앞 HTML을 보존해요. 전송된 메시지가 60개를 넘는 채팅의 중복 비교도 고쳤어요.',
@@ -5350,7 +5354,18 @@ details.more.danger summary{color:var(--tx2)}
         </div>` : ''}
       </section>
       <section class="card"><div class="ch"><h2>넣는 방식</h2></div>
-        <div class="field"><label>넣는 위치</label><select class="sel" data-field="injectMode"><option value="last_user"${d.injectMode === 'last_user' ? ' selected' : ''}>최신 입력 바로 앞</option><option value="system"${d.injectMode === 'system' ? ' selected' : ''}>시스템 메시지로</option></select><div class="help">프롬프트에 <b>[jevarchive]</b>를 써 두면 그 자리에 들어가요.</div></div>
+        <div class="field">
+          <label for="ja-inject-mode">넣는 위치</label>
+          <select id="ja-inject-mode" class="sel" data-field="injectMode">
+            <option value="system"${d.injectMode === 'system' ? ' selected' : ''}>시스템 메시지 (Jevcache용)</option>
+            <option value="last_user"${d.injectMode === 'last_user' ? ' selected' : ''}>유저 메시지 (기존 방식)</option>
+          </select>
+          <details class="more"><summary>두 방식은 어떻게 다른가요?</summary>
+            <div class="small muted"><b>시스템 메시지</b>는 최신 입력 바로 앞에 기억을 별도로 넣어요. 유저 입력이 그대로 유지돼 Jevcache와 함께 쓸 때 권장해요. 새 설치의 기본값이에요.</div>
+            <div class="small muted" style="margin-top:6px"><b>유저 메시지</b>는 최신 유저 입력의 맨 앞에 기억을 붙여 보내요. 마지막 대화가 유저의 텍스트 입력이 아니면 시스템 메시지로 넣어요.</div>
+          </details>
+          <div class="help">프롬프트에 <b>[jevarchive]</b>가 있으면 선택한 위치보다 그 자리가 우선해요.</div>
+        </div>
         <div class="field"><div class="row"><label>메인 모델에게 하는 안내</label><span class="sp"></span><button class="btn sm g" data-act="note-reset">기본값으로</button></div><textarea class="inp" data-field="note" rows="2">${escapeHtml(d.note)}</textarea><div class="help">기억 블록 맨 위 한 줄. 비우면 안 넣어요.</div></div>
       </section>
       <section class="card"><div class="ch"><h2>🏛️ JEV 이름:대사 모듈</h2></div>
