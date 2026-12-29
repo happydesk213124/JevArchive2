@@ -1,7 +1,7 @@
 //@name jevarchive
-//@display-name 🏛️JevArchive 2.3.1
+//@display-name 🏛️JevArchive 2.3.2
 //@api 3.0
-//@version 2.3.1
+//@version 2.3.2
 //@update-url https://raw.githubusercontent.com/happydesk213124/JevArchive2/main/jevarchive.js
 //@arg jev_api_key string (선택) Jev API 키. JevArchive 화면의 설정에서 넣어도 됩니다.
 
@@ -2704,11 +2704,21 @@ Keep the in-story calendar consistent: move the date and time forward only as th
 </JevScene>`;
   // 보호 영역은 통째로 소비해 그대로 돌려준다. 대사 앞의 인라인 태그와 들여쓰기도 보존한다.
   const NL_OPEN = String.raw`(?:<(?:span|p|div|em|b|i|strong|small|blockquote|font|u|mark|q|s|a|br)(?:[ \t][^<>\n]*)?/?>[ \t]*)*`;
-  const NL_LABEL = [LABEL_STOP, LABEL_STOP2, FIELD_NAME].map(r => r.source.slice(1, -1)).join('|');
+  // 인물 등록 필터와 표시 규칙은 별개다. 대사에서 "이름"과 "NPC"도 화자 표기로 쓴다.
+  const NL_LABEL = [LABEL_STOP, LABEL_STOP2, FIELD_NAME].map(r => r.source.slice(1, -1))
+    .concat('암호', '비밀번호', 'password').join('|');
+  const NL_FIELD = String.raw`(?!(?!(?:이름|NPC)[ \t]*(?:\*\*|__)?[ \t]*[:：])(?:${NL_LABEL})[ \t]*(?:\*\*|__)?[ \t]*[:：])`;
+  // 문장부호를 넘지 않는 짧은 이름. 줄바꿈은 공백으로 삼지 않는다.
+  const NL_WORD = String.raw`[\p{L}\p{N}][\p{L}\p{M}\p{N}·_'-]{0,23}`;
+  const NL_NAME = String.raw`${NL_FIELD}${NL_WORD}(?:[ \t]+${NL_WORD}){0,3}`;
+  const NL_TONE = String.raw`[ \t]*(?:\([^<>{}\r\n()]{1,40}\)[ \t]*)?`;
+  const NL_CUE = String.raw`(?:${NL_NAME}${NL_TONE}[:：]|(\*\*|__)${NL_NAME}(?:\4${NL_TONE}[:：]|${NL_TONE}[:：]\4))`;
+  const NL_EMOJI = String.raw`(?:\p{Extended_Pictographic}[\uFE0F\u200D\p{Emoji_Modifier}]*[ \t]*)*`;
   const NL_HIDE = {
-    comment: 'jev-hide-name', type: 'editdisplay', ableFlag: true, flag: 'gi<order -10250><onx>',
+    comment: 'jev-hide-name', type: 'editdisplay', ableFlag: true, flag: 'giu<order -10250><no_end_nl>',
+    // $1 보호 블록, $2 보호 태그명, $3 줄 시작 및 여는 태그, $4 이름 강조 기호.
     in: '(' + protectedText.source.replace('\\1', '\\2') + ')' +
-      String.raw`|((?:^|\n)[ \t>]*${NL_OPEN})(?!(?:\*\*|__)?(?:${NL_LABEL})(?:\*\*|__)?[ \t]*[:：])(?:\*\*|__)?[가-힣ㄱ-ㅎㅏ-ㅣ一-龥ぁ-ヿA-Za-z][가-힣ㄱ-ㅎㅏ-ㅣ一-龥ぁ-ヿA-Za-z0-9·._ -]{0,23}?(?:\*\*|__)?[ \t]*(?:\([^<>{}\n()]{1,40}\)[ \t]*)?[:：][ \t]*(?=${NL_OPEN}["“'‘「『])`,
+      String.raw`|((?:^|\n)[ \t>]*${NL_OPEN})${NL_EMOJI}${NL_CUE}[ \t]*(?=${NL_OPEN}(?:\*\*|__)?["“'‘「『])`,
     out: '$1$3',
   };
 
@@ -4361,6 +4371,10 @@ details.more.danger summary{color:var(--tx2)}
   const TAB_OF = { news: 'settings', qcards: 'cards' };
   // 업데이트 내역 (새 버전이 위)
   const CHANGELOG = [
+    ['2.3.2', '2026-12-29', [
+      '줄 앞에서 이름과 쌍점 뒤에 큰따옴표나 작은따옴표가 오는 대사의 화자 표기를 숨겨요. 대사 앞에 서술이 있는 줄과 상태창 코드는 보존해요.',
+      '숨기기를 바꾸면 켜져 있는 JEV 이름 모듈을 자동으로 껐다 켜고 표시 규칙을 다시 읽어요.',
+    ]],
     ['2.3.1', '2026-12-27', [
       '처음 설치하면 기억을 최신 입력 바로 앞에 별도 시스템 메시지로 넣어요. Jevcache가 유저 입력을 구분하기 쉽게 원문을 그대로 둬요.',
       '저장된 넣는 위치는 유지해요. 설정 › 넣는 방식 › 넣는 위치에서 유저 메시지 방식으로도 바꿀 수 있어요.',
@@ -5371,7 +5385,7 @@ details.more.danger summary{color:var(--tx2)}
       <section class="card"><div class="ch"><h2>🏛️ JEV 이름:대사 모듈</h2></div>
         <div class="help" style="margin:-4px 0 6px">Risu 모듈 목록에 모듈을 만들어 켜요(모든 채팅). 대사를 "이름: 대사"로 쓰게 해서 누가 한 말인지 더 잘 기억해요. 끄면 모듈만 꺼요 (지우지 않아요).</div>
         <div class="field inline"><div><label>모듈 켜기</label><div class="help">이미 다른 이름:대사 모듈을 쓰고 있으면 하나만 켜 두세요.</div></div>${sw('nlModule', d.nlModule)}</div>
-        <div class="field inline"><div><label>"이름:" 숨기기</label><div class="help">채팅 화면에서만 대사 앞 "이름:"을 안 보이게 해요. 모델과 기억에는 그대로예요.</div></div>${sw('nlHide', d.nlHide)}</div>
+        <div class="field inline"><div><label>"이름:" 숨기기</label><div class="help">줄 앞의 하윤: "안녕" 또는 하윤: '안녕'에서 화자만 가려요. 채팅 원문과 기억은 바뀌지 않아요. 설정을 바꾸면 이 모듈만 자동으로 껐다 켜요. 이전 대사가 그대로면 리수를 새로고침해 주세요.</div></div>${sw('nlHide', d.nlHide)}</div>
         <div class="field inline"><div><label>장소 · 날짜 · 시간 로어북</label><div class="help">답장 맨 위에 [날짜 ◆ 시간 ◆ 장소 ◆ 날씨] 한 줄을 쓰게 해요. 기억의 날짜 · 장소 스티커가 정확해져요. 봇에 이미 상태창이 있으면 꺼 두세요.</div></div>${sw('nlScene', d.nlScene)}</div>
       </section>
       <section class="card"><div class="ch"><h2>앱</h2></div>
@@ -5483,7 +5497,16 @@ details.more.danger summary{color:var(--tx2)}
   //  OmniNexus처럼 DB의 modules에 넣고 enabledModules로 켠다. 우리 항목(주석으로 찾음)만 바꾸고 사용자가 더한 항목은 둔다. 바뀐 게 없으면 안 쓴다
   const NL_MINE = new Set(['jev-name-line', 'jev-scene', NL_HIDE.comment]);
   const nlKey = (c) => [c.nlModule, c.nlHide, c.nlScene].map(Boolean).join();
-  async function syncNameLineModule(cfg = settings) {
+  // Risu는 활성 ID 목록이 같으면 이전 모듈을 재사용한다. 같은 모듈 자리와
+  // 기존 namespace를 유지하고 설정에 따라 활성 ID만 교체한다.
+  const nlModuleId = cfg => NL_MODULE.id + (cfg.nlHide ? '-hide232' : '') + (cfg.nlScene ? '-scene' : '');
+  let nlSync = Promise.resolve();
+  function syncNameLineModule(cfg = settings) {
+    const run = nlSync.then(() => writeNameLineModule(cfg));
+    nlSync = run.catch(() => {});
+    return run;
+  }
+  async function writeNameLineModule(cfg) {
     if (!R.getDatabase || !R.setDatabase) return { ok: false, why: '이 Risu 버전에서는 모듈을 만들 수 없어요.' };
     if (R.requestPluginPermission && !await R.requestPluginPermission('db')) return { ok: false, why: '모듈을 만들려면 데이터베이스 권한이 필요해요.' };
     const db = await R.getDatabase(['modules', 'enabledModules']);
@@ -5496,23 +5519,62 @@ details.more.danger summary{color:var(--tx2)}
     const old = at < 0 ? {} : list[at];
     const lore = { key: '', secondkey: '', mode: 'normal', alwaysActive: true, selective: false, useRegex: false, bookVersion: 2 };
     const mod = {
-      ...old, id: NL_MODULE.id, namespace: NL_MODULE.id, name: NL_MODULE.name, description: NL_MODULE.description, hideIcon: false, lowLevelAccess: false,
+      ...old, id: nlModuleId(cfg), namespace: NL_MODULE.id, name: NL_MODULE.name, description: NL_MODULE.description, hideIcon: false, lowLevelAccess: false,
       lorebook: [...arr(old.lorebook).filter(x => x && !NL_MINE.has(x.comment)), { ...lore, comment: 'jev-name-line', content: NL_LORE, insertorder: 995 }, ...(cfg.nlScene ? [{ ...lore, comment: 'jev-scene', content: NL_SCENE, insertorder: 994 }] : [])],
       regex: [...arr(old.regex).filter(x => x && !NL_MINE.has(x.comment)), ...(cfg.nlHide ? [NL_HIDE] : [])],
       trigger: arr(old.trigger), assets: arr(old.assets),
     };
     const modules = [...list];
     if (at < 0) modules.push(mod); else modules[at] = mod;
-    const en = enabled.filter(x => x !== NL_MODULE.id);
-    if (cfg.nlModule) en.push(NL_MODULE.id);
+    const en = [];
+    for (const id of enabled) {
+      if (id !== NL_MODULE.id && id !== old.id && id !== mod.id) en.push(id);
+      else if (cfg.nlModule && !en.includes(mod.id)) en.push(mod.id);
+    }
+    if (cfg.nlModule && !en.includes(mod.id)) en.push(mod.id);
     if (JSON.stringify(modules) === JSON.stringify(list) && JSON.stringify(en) === JSON.stringify(enabled)) return { ok: true };
-    await R.setDatabase({ modules, enabledModules: en });
-    return { ok: true, changed: true };
+    const matchesHide = entry => {
+      const rule = arr(entry?.regex).find(x => x?.comment === NL_HIDE.comment);
+      return cfg.nlHide ? rule?.in === NL_HIDE.in && rule.flag === NL_HIDE.flag && rule.out === NL_HIDE.out : !rule;
+    };
+    const restart = cfg.nlModule && (enabled.includes(old.id) || enabled.includes(NL_MODULE.id)) && !matchesHide(old);
+    const readModules = () => R.getDatabase(['modules', 'enabledModules']);
+    let saved;
+    if (restart) {
+      // 정규식 저장과 동시에 이 모듈만 끄고, 다른 모듈의 최신 설정을 유지하며 원래 자리에 켠다.
+      const slot = en.indexOf(mod.id);
+      const off = en.filter(id => id !== mod.id);
+      await R.setDatabase({ modules, enabledModules: off });
+      // 쓰기 거절 시 예외 없이 저장을 건너뛰는 호스트도 있어 실제 활성 목록을 확인한다.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const live = (await R.getDatabase(['enabledModules']))?.enabledModules;
+          const ids = Array.isArray(live) ? [...live] : [...off];
+          if (!ids.includes(mod.id) && !ids.includes(old.id) && !ids.includes(NL_MODULE.id)) {
+            ids.splice(slot, 0, mod.id);
+            await R.setDatabase({ enabledModules: ids });
+          }
+          saved = await readModules();
+          if (arr(saved?.enabledModules).includes(mod.id)) break;
+        } catch (error) { if (attempt) throw error; }
+      }
+    } else {
+      await R.setDatabase({ modules, enabledModules: en });
+      saved = await readModules();
+    }
+    const active = arr(saved?.enabledModules);
+    const savedMod = arr(saved?.modules).find(m => m?.id === mod.id);
+    if (!savedMod || active.includes(mod.id) !== !!cfg.nlModule || !matchesHide(savedMod))
+      return { ok: false, why: '이름:대사 모듈이 저장되지 않았어요. Risu 데이터베이스 쓰기 권한을 확인해 주세요.' };
+    // 현재 채팅의 로어북을 조회하면 리수가 활성 모듈 목록을 다시 읽는다.
+    if (restart || cfg.nlModule && cfg.nlHide) await loreEntries();
+    return { ok: true, changed: true, restart };
   }
   /** 설정이 바뀐 뒤: 모듈 맞추기 + 알림 */
   async function applyNameLineModule() {
     const r = await syncNameLineModule().catch(error => ({ ok: false, why: String(error?.message ?? error) }));
     if (!r.ok) toast(r.why);
+    else if (r.restart) toast('JEV 이름 모듈을 껐다 켰어요. 이전 대사가 그대로면 리수를 새로고침해 주세요.');
     else if (r.changed) toast(settings.nlModule ? 'Risu 모듈 목록의 "🏛️ JEV 이름:대사"를 맞춰 켰어요.' : '"🏛️ JEV 이름:대사" 모듈을 껐어요.');
     return r;
   }
@@ -6294,7 +6356,9 @@ details.more.danger summary{color:var(--tx2)}
   await loadUsage();
   await initLocalStore();
   // 이름:대사 모듈을 켜 뒀으면 내용을 이 버전에 맞춘다 (바뀐 게 없으면 안 쓴다)
-  if (settings.nlModule) void syncNameLineModule().catch(error => setError('이름:대사 모듈', error));
+  if (settings.nlModule) void syncNameLineModule().then(r => {
+    if (!r.ok) setError('이름:대사 모듈', new Error(r.why));
+  }).catch(error => setError('이름:대사 모듈', error));
   await R.registerSetting('JevArchive', () => openPanel(), '🏛️', 'html', 'jevarchive-settings');
   if (R.registerButton) {
     for (const [location, id] of [['hamburger', 'jevarchive-side'], ['chat', 'jevarchive-chat']]) {
