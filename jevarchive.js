@@ -1,7 +1,7 @@
 //@name jevarchive
-//@display-name 🏛️JevArchive 2.3.2
+//@display-name 🏛️JevArchive 2.3.3
 //@api 3.0
-//@version 2.3.2
+//@version 2.3.3
 //@update-url https://raw.githubusercontent.com/happydesk213124/JevArchive2/main/jevarchive.js
 //@arg jev_api_key string (선택) Jev API 키. JevArchive 화면의 설정에서 넣어도 됩니다.
 
@@ -584,13 +584,16 @@
   }
 
   /** 마지막 요청 이후 timeline 끝을 이번 요청과 맞춘다. 겹치는 부분은 이번 요청 글로 바꾸고(고친 메시지), 새 것은 붙인다. */
-  function syncWindow(entries) {
+  function windowKeep(entries) {
     // 전송된 대화 전체가 겹칠 수 있다. 삭제·리롤도 끝에서 조금 더 찾아본다.
     const TAIL = entries.length + 8;
     const from = Math.max(0, timeline.length - TAIL);
     const prev = timeline.slice(from);
     const s = overlapStart(prev, entries);
     const keep = from + s;   // 여기까지는 그대로, 그 뒤는 이번 요청으로 바꾼다
+    return keep;
+  }
+  function syncWindow(entries, keep = windowKeep(entries)) {
     const replaced = timeline.length - keep;
     const same = replaced <= entries.length && timeline.slice(keep).every((m, i) => m.key === entries[i].key);
     if (same) { for (const e of entries.slice(replaced)) appendMessage(e); return; }
@@ -667,11 +670,67 @@
     return out;
   }
 
-  async function readChatIdentity() {
+  // 패널 열기와 첫 전송이 동시에 일어나도 같은 방에 ID를 두 번 쓰지 않는다.
+  let chatCheck = null;
+  async function ensureChat(entries, refresh = false) {
+    while (chatCheck) await chatCheck;
+    let finish;
+    chatCheck = new Promise(resolve => { finish = resolve; });
+    try {
+      if (refresh) identityCache = null;
+      const id = await readChatIdentity(entries);
+      if (!id) return false;
+      if (refresh && id.key === chatKey) return await refreshCurrentChat(id);
+      if (!await openChat(id)) return false;
+      if (entries) syncWindow(entries, id.keep);
+      return true;
+    } finally {
+      chatCheck = null;
+      finish();
+    }
+  }
+  function refreshChat() { return ensureChat(null, true); }
+
+  // 기본 ID가 없는 채팅만 로컬 로어북의 비활성 항목으로 구별한다.
+  function roomMarker(chat) {
+    if (!Array.isArray(chat?.localLore)) return '';
+    for (const item of chat.localLore) {
+      const match = /^@@dont_activate\r?\nJEVARCHIVE-CHAT-ID ([a-f0-9]{32})\s*$/.exec(item?.content ?? '');
+      if (match) return 'ja-' + match[1];
+    }
+    return '';
+  }
+  function roomKey(chat) {
+    const id = chat?.id || roomMarker(chat);
+    return id ? characterCache.chaId + '_' + id : '';
+  }
+
+  async function identifyUnmarkedChat(chat, charIndex, chatIndex) {
+    if (!ready() || !R.setChatToIndex || (chat.localLore != null && !Array.isArray(chat.localLore))) return null;
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const token = Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('');
+    const entry = { key: '', secondkey: '', insertorder: 0, comment: 'JevArchive 채팅 ID (유지해 주세요)',
+      content: '@@dont_activate\nJEVARCHIVE-CHAT-ID ' + token,
+      mode: 'normal', alwaysActive: false, selective: false, useRegex: false };
+    await R.setChatToIndex(charIndex, chatIndex, { ...chat, localLore: [...(chat.localLore ?? []), entry] });
+    // 쓰기가 조용히 거절되어도 임시 ID나 번호로 기억을 만들지 않는다.
+    const saved = await R.getChatFromIndex(charIndex, chatIndex);
+    if (roomMarker(saved) !== 'ja-' + token) throw new Error('채팅 ID를 저장하지 못했어요. 채팅 쓰기 권한을 확인해 주세요.');
+    return saved;
+  }
+
+  async function readChatIdentity(entries) {
     const charIndex = await R.getCurrentCharacterIndex();
     if (charIndex == null || charIndex < 0) return null;
     const chatIndex = await R.getCurrentChatIndex();
-    if (identityCache && identityCache.charIndex === charIndex && identityCache.chatIndex === chatIndex) return { ...identityCache.id, cached: true };
+    if (chatIndex == null || chatIndex < 0) return null;
+    let keep;
+    if (identityCache && identityCache.charIndex === charIndex && identityCache.chatIndex === chatIndex) {
+      if (entries) keep = windowKeep(entries);
+      if (!entries || keep < timeline.length) return { ...identityCache.id, cached: true, keep };
+      // 같은 번호의 새 채팅인지 병합 전에 한 번만 확인한다.
+    }
+    identityCache = null;
     if (characterCache.index !== charIndex) {
       let character = null;
       try { character = R.getCharacterFromIndex ? await R.getCharacterFromIndex(charIndex) : await R.getCharacter(); } catch { }
@@ -682,12 +741,17 @@
       characterCache.alternateGreetings = character?.alternateGreetings ?? [];
       characterCache.fullWord = !!character?.loreSettings?.fullWordMatching;
     }
-    let chat = null;
-    try { chat = await R.getChatFromIndex(charIndex, chatIndex); } catch { }
-    const id = { key: `${characterCache.chaId}_${chat?.id || `idx${chatIndex}`}`, char: characterCache.name, chat: chat?.name ?? '' };
-    identityCache = { charIndex, chatIndex, id, bound: chat?.bindedPersona };
-    return { ...id, chatObj: chat };
+    let chat = await R.getChatFromIndex(charIndex, chatIndex);
+    if (!chat || chat._placeholder) return null;
+    if (!roomKey(chat)) chat = await identifyUnmarkedChat(chat, charIndex, chatIndex);
+    const key = roomKey(chat);
+    if (!key) return null;
+    const id = { key, char: characterCache.name, chat: chat.name ?? '' };
+    identityCache = { charIndex, chatIndex, id, bound: chat.bindedPersona };
+    // 방이 바뀌면 새 원본에서 겹침을 다시 찾는다. 이전 방의 위치를 쓰지 않는다.
+    return { ...id, chatObj: chat, keep: key === chatKey ? keep : undefined };
   }
+
 
   async function personaName(chat) {
     try {
@@ -700,8 +764,7 @@
   }
 
   /** 채팅이 바뀌었으면 원본을 한 번 읽고, 저장해 둔 벡터를 붙인다. 같은 채팅이면 아무것도 안 읽는다. */
-  async function ensureChat() {
-    const id = await readChatIdentity();
+  async function openChat(id) {
     if (!id) return false;
     chatLabel = { char: id.char, chat: id.chat };
     if (id.key === chatKey) {
@@ -732,6 +795,7 @@
     seedPeople();
     await autoRestoreFromLore(id.chatObj);
     lastRecall = null;
+    loreKeysForNext = null;
     lastWindowLen = 0;
     windowHead = null;
     try { windowHead = (await localStore?.getItem(WINHEAD_KEY(chatKey))) ?? null; } catch { }
@@ -3796,12 +3860,13 @@ Keep the in-story calendar consistent: move the date and time forward only as th
     busy = true;
     let tr = null;
     try {
-      if (!ready() || !await ensureChat()) return messages;
-      tr = beginTrace('send');
-      startSendUsage();
+      if (!ready()) return messages;
       const entries = chatEntries(messages);
       if (!entries.length) return messages;
-      syncWindow(entries);
+      if (!await ensureChat(entries)) return messages;
+      tr = beginTrace('send');
+      startSendUsage();
+
       lastWindowLen = entries.length;
       const head = timeline[timeline.length - entries.length]?.key ?? null;
       if (head !== windowHead) { windowHead = head; try { void Promise.resolve(localStore?.setItem(WINHEAD_KEY(chatKey), head)).catch(() => {}); } catch { } }
@@ -3851,12 +3916,7 @@ Keep the in-story calendar consistent: move the date and time forward only as th
   }
 
   /** 채팅을 새로 읽는다 (화면을 열 때 · 도구). 다른 채팅으로 바뀌었을 수도 있으니. */
-  async function refreshChat() {
-    identityCache = null;
-    const id = await readChatIdentity();
-    if (!id) return false;
-    // 다른 채팅이면 처음부터 연다. 방금 읽은 신원 캐시에는 채팅 본문이 없어서 지워야 원본을 다시 읽는다
-    if (id.key !== chatKey) { identityCache = null; return ensureChat(); }
+  async function refreshCurrentChat(id) {
     chatLabel = { char: id.char, chat: id.chat };
     await refreshPersona(id.chatObj);
     await prepGreet(id.chatObj);
@@ -4371,6 +4431,10 @@ details.more.danger summary{color:var(--tx2)}
   const TAB_OF = { news: 'settings', qcards: 'cards' };
   // 업데이트 내역 (새 버전이 위)
   const CHANGELOG = [
+    ['2.3.3', '2026-12-30', [
+      '같은 번호에 새 채팅을 만들고 바로 보낼 때 이전 채팅의 기억이 섞이는 문제를 고쳤어요. 대화가 이어지지 않을 때만 채팅을 다시 확인해요.',
+      '리수가 채팅 ID를 주지 않는 경우에만 채팅 로어북에 비활성 ID 항목을 저장해요. 이전 번호로만 저장한 기억은 자동으로 연결하지 않아요.',
+    ]],
     ['2.3.2', '2026-12-29', [
       '줄 앞에서 이름과 쌍점 뒤에 큰따옴표나 작은따옴표가 오는 대사의 화자 표기를 숨겨요. 대사 앞에 서술이 있는 줄과 상태창 코드는 보존해요.',
       '숨기기를 바꾸면 켜져 있는 JEV 이름 모듈을 자동으로 껐다 켜고 표시 규칙을 다시 읽어요.',
@@ -6268,7 +6332,7 @@ details.more.danger summary{color:var(--tx2)}
     const content = `@@dont_activate\n${BACKUP_TAG} 1 · 기억 ${n}개 · 인물 ${personList().length}명 · ${new Date().toLocaleString()}\n${payload}`;
     // 압축을 먼저 끝내고, 채팅을 읽자마자 바로 쓴다 (그 사이 바뀔 틈을 줄인다)
     const { charIndex, chatIndex, chat } = await currentChatObj();
-    if (!chat || `${characterCache.chaId}_${chat.id || `idx${chatIndex}`}` !== key) throw new Error('채팅이 바뀌었어요. 다시 눌러 주세요.');
+    if (!chat || roomKey(chat) !== key) throw new Error('채팅이 바뀌었어요. 다시 눌러 주세요.');
     const lore = Array.isArray(chat.localLore) ? [...chat.localLore] : [];
     const entry = { key: 'jevarchive-backup', secondkey: '', insertorder: 0, comment: BACKUP_TITLE, content, mode: 'normal', alwaysActive: false, selective: false, useRegex: false };
     const at = lore.findIndex(isBackupEntry);
