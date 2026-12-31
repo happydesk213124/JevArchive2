@@ -1,7 +1,7 @@
 //@name jevarchive
-//@display-name 🏛️JevArchive 2.3.3
+//@display-name 🏛️JevArchive 2.3.4
 //@api 3.0
-//@version 2.3.3
+//@version 2.3.4
 //@update-url https://raw.githubusercontent.com/happydesk213124/JevArchive2/main/jevarchive.js
 //@arg jev_api_key string (선택) Jev API 키. JevArchive 화면의 설정에서 넣어도 됩니다.
 
@@ -94,7 +94,7 @@
     dirCards: true, dirAuto: true, dirFreq: 'normal', dirPacks: ['basic', 'romance', 'daily', 'mystery', 'fantasy', 'horror', 'custom'], dirOff: [], dirCustom: [], dirUserPacks: [],
     qCards: true, qFreq: 'normal', qPacks: ['basic', 'romance', 'daily', 'mystery', 'fantasy', 'horror', 'custom'], qOff: [], qCustom: [],
     nlModule: false, nlHide: false, nlScene: false, wiki: true, wikiInject: false, keep: false, hop: true, memCands: 60, semKeep: false, wide: false,
-    injectMode: 'system', note: DEFAULT_NOTE, showButton: true,
+    injectMode: 'wire_end', note: DEFAULT_NOTE, showButton: true,
   };
 
   const stats = { jevCalls: 0, embedCalls: 0, lastError: '', lastErrorAt: 0 };
@@ -243,7 +243,7 @@
       memCands: clampNum(s.memCands, 60, 20, 200),
       semKeep: s.semKeep === true,
       wide: s.wide === true,
-      injectMode: s.injectMode === 'last_user' ? 'last_user' : 'system',
+      injectMode: ['system', 'last_user'].includes(s.injectMode) ? s.injectMode : 'wire_end',
       note: typeof s.note === 'string' ? s.note.trim() : DEFAULT_NOTE,
       showButton: s.showButton !== false,
     };
@@ -263,7 +263,9 @@
   }
   async function saveSettings(next) {
     const before = embedProfile();
+    const prevMode = settings.injectMode, prevEnabled = settings.enabled;
     settings = sanitizeSettings(next);
+    if (prevMode !== settings.injectMode || prevEnabled !== settings.enabled) await syncBodyHook();
     await R.pluginStorage.setItem(SETTINGS_KEY, { ...settings });
     try { await R.setArgument?.('jev_api_key', settings.jevKey); } catch { }
     if (embedProfile() !== before) { queryCache.clear(); await reloadVectors(); }
@@ -794,6 +796,7 @@
     rebuildChunks();
     seedPeople();
     await autoRestoreFromLore(id.chatObj);
+    pendingWire = null;
     lastRecall = null;
     loreKeysForNext = null;
     lastWindowLen = 0;
@@ -3834,6 +3837,110 @@ Keep the in-story calendar consistent: move the date and time forward only as th
     for (const s of recent) lines.push(`Scene ${sceneNodeText(s, 2, 60)}`);
     return lines;
   }
+  // beforeRequest에서는 회상만 끝낸다. Jevcache가 보관하는 대화에는 이번 턴의 기억을 섞지 않는다.
+  const WIRE_TYPES = new Set([
+    'openai_basic', 'openai_streaming', 'openai_response_api', 'openai_response_api_streaming', 'mistral',
+    'anthropic_http', 'anthropic_streaming', 'anthropic_streaming_retry', 'gemini_base', 'gemini_base_stream',
+    'preset_openai-compatible', 'preset_anthropic-messages', 'preset_google-gemini',
+  ]);
+  let bodyHookId = null, pendingWire = null;
+  async function syncBodyHook(unload = false) {
+    pendingWire = null;
+    if (unload || settings.injectMode !== 'wire_end' || !settings.enabled) {
+      if (bodyHookId && R.unregisterBodyIntercepter) {
+        try { await R.unregisterBodyIntercepter(bodyHookId); bodyHookId = null; } catch { }
+      }
+    } else if (!bodyHookId && R.registerBodyIntercepter) {
+      try {
+        const hook = await R.registerBodyIntercepter(appendWireMemory, { nativeBody: 'json' });
+        bodyHookId = hook?.id || null;
+      } catch { /* 구버전·권한 거부는 기존 시스템 방식으로 처리 */ }
+    }
+  }
+  function deliverMemory(messages, entries, block) {
+    if (!block || settings.injectMode !== 'wire_end' ||
+        messages.some(m => typeof m?.content === 'string' && m.content.search(PLACEHOLDER) >= 0)) return inject(messages, block);
+    const last = entries.at(-1), prev = entries.at(-2);
+    // 같은 짧은 입력이 다른 요청에도 있을 수 있어 직전 답변까지 대조한다.
+    if (!bodyHookId || last?.role !== 'user' || prev?.role !== 'assistant') {
+      lastRecall.delivery = 'system';
+      return inject(messages, block);
+    }
+    lastRecall.delivery = 'pending';
+    pendingWire = { key: chatKey, recall: lastRecall, user: last.text.trim(), assistant: prev.text.trim() };
+    return messages;
+  }
+  function wireTextIndex(parts) {
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      if (typeof p?.text === 'string' && (!p.type || ['text','input_text','output_text'].includes(p.type)) && !p.thought && p.text.trim()) return i;
+    }
+    return -1;
+  }
+  function wireText(msg) {
+    const content = msg?.parts ?? msg?.content;
+    if (typeof content === 'string') return content;
+    return Array.isArray(content) ? content[wireTextIndex(content)]?.text || '' : '';
+  }
+  // Jevcache의 상태 변경분은 별도 user 메시지이거나 리수에서 같은 역할끼리 합쳐질 수 있다.
+  // 대조할 때만 제외하고 전송 본문에는 그대로 둔다.
+  function wireDelta(text) {
+    return text.startsWith('<turn_context_updates ') && text.endsWith('</turn_context_updates>');
+  }
+  function wireChatIndex(list, i) {
+    for (; i >= 0; i--) {
+      const msg = list[i];
+      if (['system','developer'].includes(msg?.role)) continue;
+      if (msg?.role === 'user' && wireDelta(wireText(msg).trim())) continue;
+      break;
+    }
+    return i;
+  }
+  function matchesWireInput(text, user, gemini) {
+    if (text === user) return true;
+    if (text.startsWith('<turn_context_updates ')) {
+      const end = text.indexOf('</turn_context_updates>');
+      if (end >= 0) text = text.slice(end + '</turn_context_updates>'.length).trimStart();
+    }
+    if (text === user) return true;
+    if (!text.startsWith(user + '\n')) return false;
+    const tail = text.slice(user.length).trimStart();
+    return wireDelta(tail) || (gemini && tail.startsWith('system:'));
+  }
+  function appendWireMemory(body, type) {
+    const p = pendingWire;
+    if (!p || !WIRE_TYPES.has(type) || p.key !== chatKey || p.recall !== lastRecall ||
+        Date.now() - p.recall.at > 90000 || !ready() || settings.injectMode !== 'wire_end') return body;
+    try {
+      const raw = typeof body === 'string', obj = raw ? JSON.parse(body) : body;
+      const field = obj?.contents ? 'contents' : obj?.messages ? 'messages' : 'input';
+      const list = obj?.[field];
+      if (!Array.isArray(list)) return body;
+      const i = wireChatIndex(list, list.length - 1);
+      const msg = list[i];
+      if (msg?.role !== 'user') return body;
+      const text = wireText(msg);
+      if (!matchesWireInput(text.trim(), p.user, field === 'contents')) return body;
+      const j = wireChatIndex(list, i - 1);
+      if (!['assistant','model'].includes(list[j]?.role) || wireText(list[j]).trim() !== p.assistant ||
+          text.includes(p.recall.block)) return body;
+      const updated = text + '\n\n' + p.recall.block;
+      const slot = msg.parts ? 'parts' : 'content';
+      let content = updated;
+      if (Array.isArray(msg[slot])) {
+        content = msg[slot].slice();
+        const n = wireTextIndex(content);
+        content[n] = { ...content[n], text: updated };
+      }
+      const result = { ...obj, [field]: list.slice() };
+      result[field][i] = { ...msg, [slot]: content };
+      const sent = raw ? JSON.stringify(result) : result;
+      p.recall.delivery = 'sent';
+      return sent;
+    } catch { return body; }
+  }
+
+
 
   function inject(messages, block) {
     const out = messages.map(m => ({ ...m }));
@@ -3853,6 +3960,7 @@ Keep the in-story calendar consistent: move the date and time forward only as th
   // ══════════════════════════════════════════════════════════════════════
 
   async function beforeRequestHandler(messages, type) {
+    pendingWire = null;
     if (type !== 'model' && type !== 'main') return messages;
     // 기억으로 로어북 켜기 표시(<jev-lore>)는 메인 모델에게 안 보낸다
     if (messages.some(m => typeof m?.content === 'string' && /jev-lore/.test(m.content))) messages = messages.map(m => (typeof m?.content === 'string' && /jev-lore/.test(m.content) ? { ...m, content: stripLoreMark(m.content) } : m));
@@ -3876,7 +3984,7 @@ Keep the in-story calendar consistent: move the date and time forward only as th
       const tokens = r.block ? estimateTokens(r.block) : 0;
       tr.note = `넣은 기억 ~${tokens}토큰`;
       lastRecall = { at: Date.now(), tokens, block: r.block, ...r.trace, picked: r.picked.length, window: entries.length, lore: takeLoreKeys() };
-      return inject(messages, r.block);
+      return deliverMemory(messages, entries, r.block);
     } catch (error) {
       setError('요청 처리', error);
       if (tr) tr.note = `오류: ${String(error?.message ?? error).slice(0, 80)}`;
@@ -3890,7 +3998,10 @@ Keep the in-story calendar consistent: move the date and time forward only as th
   }
 
   // 답장이 와도 할 일이 없다 (저장은 보낼 때, 빠진 것만)
-  async function afterRequestHandler(content) { return content; }
+  async function afterRequestHandler(content, type) {
+    if (!type || type === 'model' || type === 'main') pendingWire = null;
+    return content;
+  }
 
   /** 지금 전부 색인: Risu가 안 보낸 메시지 전부 (보낸 적 없어도 채팅에 있는 것은 전부) */
   let processing = null;
@@ -4431,6 +4542,10 @@ details.more.danger summary{color:var(--tx2)}
   const TAB_OF = { news: 'settings', qcards: 'cards' };
   // 업데이트 내역 (새 버전이 위)
   const CHANGELOG = [
+    ['2.3.4', '2026-12-31', [
+      '새 기본값은 Jevcache가 대화를 처리한 뒤 전송 직전에 최신 유저 입력 끝에 기억과 감독 힌트를 함께 붙여요.',
+      '이미 저장한 시스템·유저 방식과 [jevarchive] 지정 위치는 유지해요. 설정 › 넣는 방식 › 넣는 위치에서 변경할 수 있어요.',
+    ]],
     ['2.3.3', '2026-12-30', [
       '같은 번호에 새 채팅을 만들고 바로 보낼 때 이전 채팅의 기억이 섞이는 문제를 고쳤어요. 대화가 이어지지 않을 때만 채팅을 다시 확인해요.',
       '리수가 채팅 ID를 주지 않는 경우에만 채팅 로어북에 비활성 ID 항목을 저장해요. 이전 번호로만 저장한 기억은 자동으로 연결하지 않아요.',
@@ -4669,7 +4784,8 @@ details.more.danger summary{color:var(--tx2)}
       ${statusAlerts(st).map(alertHtml).join('')}
       ${ui.progress ? `<div class="card small">${escapeHtml(ui.progress)}<div class="progress"><i style="width:${ui.progressPct ?? 30}%"></i></div></div>` : ''}
       <section class="card">
-        <div class="ch"><h2>이번 답장에 넣은 기억${pv ? ' <span style="color:var(--ok)">(미리 보기)</span>' : ''}</h2><span class="sp"></span>${shown ? `<span class="meta">${shown.tokens}토큰 · ${timeAgo(shown.at)}</span>` : ''}${pv ? '<button class="btn sm g" data-act="preview-off">실제로 넣은 것</button>' : ''}</div>
+        <div class="ch"><h2>${shown?.delivery === 'pending' ? '준비한 기억 (삽입 미확인)' : '이번 답장에 넣은 기억'}${pv ? ' <span style="color:var(--ok)">(미리 보기)</span>' : ''}</h2><span class="sp"></span>${shown ? `<span class="meta">${shown.tokens}토큰 · ${timeAgo(shown.at)}</span>` : ''}${pv ? '<button class="btn sm g" data-act="preview-off">실제로 넣은 것</button>' : ''}</div>
+        ${shown?.delivery === 'system' ? '<div class="small muted">전송 직전 삽입을 사용할 수 없어 시스템 메시지로 넣었어요.</div>' : ''}
         ${previewRow()}
         ${film}
         ${shown?.storyKo?.length ? `<div class="hint">${shown.storyKo.map(l => `<span class="chip ${l.c}">${escapeHtml(l.t)}</span>`).join('')}</div>` : ''}
@@ -5435,12 +5551,14 @@ details.more.danger summary{color:var(--tx2)}
         <div class="field">
           <label for="ja-inject-mode">넣는 위치</label>
           <select id="ja-inject-mode" class="sel" data-field="injectMode">
-            <option value="system"${d.injectMode === 'system' ? ' selected' : ''}>시스템 메시지 (Jevcache용)</option>
-            <option value="last_user"${d.injectMode === 'last_user' ? ' selected' : ''}>유저 메시지 (기존 방식)</option>
+            <option value="wire_end"${d.injectMode === 'wire_end' ? ' selected' : ''}>최종 입력 끝에 붙이기 (기본값 · Jevcache 호환)</option>
+            <option value="system"${d.injectMode === 'system' ? ' selected' : ''}>시스템 메시지로 붙이기</option>
+            <option value="last_user"${d.injectMode === 'last_user' ? ' selected' : ''}>유저 메시지로 붙이기</option>
           </select>
-          <details class="more"><summary>두 방식은 어떻게 다른가요?</summary>
-            <div class="small muted"><b>시스템 메시지</b>는 최신 입력 바로 앞에 기억을 별도로 넣어요. 유저 입력이 그대로 유지돼 Jevcache와 함께 쓸 때 권장해요. 새 설치의 기본값이에요.</div>
-            <div class="small muted" style="margin-top:6px"><b>유저 메시지</b>는 최신 유저 입력의 맨 앞에 기억을 붙여 보내요. 마지막 대화가 유저의 텍스트 입력이 아니면 시스템 메시지로 넣어요.</div>
+          <details class="more"><summary>세 방식은 어떻게 다른가요?</summary>
+            <div class="small muted"><b>최종 입력 끝</b>은 Jevcache 처리 후 전송 직전에 최신 유저 입력 끝에 기억과 감독 힌트를 함께 붙여요. 채팅 원문은 그대로예요.</div>
+            <div class="small muted" style="margin-top:6px"><b>시스템 메시지</b>는 최신 대화 바로 앞에 기억을 별도로 넣어요. <b>유저 메시지</b>는 최신 유저 입력 맨 앞에 붙여요.</div>
+            <div class="small muted" style="margin-top:6px">전송 직전 수정 기능이 없거나 직전 답변과 유저 입력이 한 쌍으로 없으면 시스템 방식으로 넣어요. 모델이 이 기능을 거치지 않거나 입력을 바꾸면 기억이 빠질 수 있어요. 이때는 시스템 방식을 선택하세요.</div>
           </details>
           <div class="help">프롬프트에 <b>[jevarchive]</b>가 있으면 선택한 위치보다 그 자리가 우선해요.</div>
         </div>
@@ -6430,6 +6548,7 @@ details.more.danger summary{color:var(--tx2)}
       catch (error) { console.error(LOG, '메뉴 버튼 등록 실패', error); }
     }
   }
+  await syncBodyHook();
   await R.addRisuReplacer('beforeRequest', beforeRequestHandler);
   await R.addRisuReplacer('afterRequest', afterRequestHandler);
   // 기억으로 로어북 켜기: 보낼 때 트리거 글자 붙이기 (옛 Risu면 건너뜀)
@@ -6442,6 +6561,7 @@ details.more.danger summary{color:var(--tx2)}
   if (R.onUnload) {
     await R.onUnload(async () => {
       await Promise.allSettled([
+        syncBodyHook(true),
         R.removeRisuReplacer('beforeRequest', beforeRequestHandler),
         R.removeRisuReplacer('afterRequest', afterRequestHandler),
         R.removeRisuScriptHandler ? R.removeRisuScriptHandler('input', loreInputHandler) : null,
